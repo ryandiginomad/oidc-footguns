@@ -26,6 +26,9 @@ func CheckNonce(want, gotFromToken string) error {
 // CheckIssuer verifies the `iss` query parameter returned to the redirect URI
 // matches the issuer we initiated the flow with (RFC 9207 mix-up defence).
 func CheckIssuer(want, gotFromCallback string) error {
+	if want == "" {
+		return errors.New("issuer not configured: cannot verify callback iss")
+	}
 	if gotFromCallback == "" {
 		return errors.New("iss missing from callback: cannot defend against mix-up")
 	}
