@@ -18,7 +18,7 @@ This starts an in-process mock OIDC provider, runs the full authorization-code +
 | id_token replay | `nonce` bound to request, caller-side check | `internal/oidcverify` |
 | PKCE downgrade | S256 only; no `plain` offered | `internal/pkce` |
 | Mix-up attack | callback `iss` checked (RFC 9207) | `internal/oidcverify` |
-| id_token forgery | signature / `aud` / `iss` / `exp` via `coreos/go-oidc` JWKS | `internal/oauth` |
+| id_token forgery | signature / `aud` / `iss` / `exp` via `coreos/go-oidc` JWKS | `internal/oauth → coreos/go-oidc` |
 | Token at rest | atomic 0600 write, refuses insecure perms | `internal/tokenstore` |
 | Open redirect | exact-match `redirect_uri` allowlist (see limitations) | `internal/redirect` |
 
@@ -30,7 +30,7 @@ Signature and standard-claim verification is delegated to the maintained `coreos
 go test ./...
 ```
 
-- **Unit tests** cover each defence with both pass and reject paths (e.g. PKCE is pinned to the RFC 7636 test vector).
+- **Unit tests** cover each hand-written defence (`state`, `pkce`, `redirect`, `oidcverify`) with both pass and reject paths (e.g. PKCE is pinned to the RFC 7636 test vector).
 - **End-to-end test** runs the real flow against the in-process mock provider through the genuine `coreos/go-oidc` verifier.
 - **Adversarial tests** (`internal/oauth/attack_test.go`) feed tampered state, mix-up issuer, forged signature, replayed nonce, and wrong audience — and assert every one is **rejected**.
 
@@ -42,4 +42,4 @@ go test ./...
 
 ## Requirements
 
-Go 1.24+.
+Go 1.25+ (required by `coreos/go-oidc/v3`).

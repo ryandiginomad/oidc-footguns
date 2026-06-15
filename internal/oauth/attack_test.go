@@ -109,3 +109,17 @@ func TestAttack_wrongAudienceRejected(t *testing.T) {
 		t.Fatal("id_token minted for a different audience must be rejected")
 	}
 }
+
+// TestAttack_wrongPKCEVerifierRejected: the token endpoint must reject a code
+// exchange whose PKCE code_verifier does not match the code_challenge sent at
+// /authorize. We drive a real /authorize, then attempt the exchange with a
+// flow whose remembered verifier has been swapped for a bogus one.
+func TestAttack_wrongPKCEVerifierRejected(t *testing.T) {
+	ctx, f, req, verifier := attackSetup(t)
+	cb := driveAuthorize(t, req.AuthCodeURL)
+	// Swap in a verifier that does NOT match the challenge already sent.
+	req.Verifier = "bogus-verifier-that-does-not-match-the-sent-challenge-xxxxx"
+	if _, err := f.Finish(ctx, req, cb, verifier); err == nil {
+		t.Fatal("token exchange with a mismatched PKCE verifier must be rejected")
+	}
+}

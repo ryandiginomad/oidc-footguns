@@ -16,6 +16,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+
+	"github.com/ryandiginomad/oidc-footguns/internal/pkce"
 )
 
 // IDP is an in-process mock OIDC provider.
@@ -126,6 +128,17 @@ func (i *IDP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Enforce PKCE: the presented code_verifier must hash (S256) to the
+	// code_challenge captured at /authorize. A missing or mismatched verifier
+	// is rejected — this is what makes PKCE a real defence, not decoration.
+	if req.codeChallenge != "" {
+		verifier := r.Form.Get("code_verifier")
+		if verifier == "" || pkce.ChallengeFromVerifier(verifier) != req.codeChallenge {
+			http.Error(w, `{"error":"invalid_grant","error_description":"PKCE verification failed"}`, http.StatusBadRequest)
+			return
+		}
+	}
+
 	idTok := i.signID(req.nonce, i.clientID, i.iss())
 	writeJSON(w, map[string]any{
 		"access_token":  "access-" + randHex(),
@@ -155,9 +168,6 @@ func (i *IDP) signID(nonce, aud, iss string) string {
 	raw, _ := jwt.Signed(sig).Claims(cl).Claims(map[string]any{"nonce": nonce}).Serialize()
 	return raw
 }
-
-// Key returns the signing key (tests may forge tokens with a different key).
-func (i *IDP) Key() *rsa.PrivateKey { return i.key }
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
