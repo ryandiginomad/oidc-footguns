@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -72,12 +71,19 @@ func run() error {
 
 	cbCh := make(chan oauth.CallbackParams, 1)
 	srv := &http.Server{Handler: callbackHandler(cbCh)}
-	go srv.Serve(ln)
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintln(os.Stderr, "callback server error:", err)
+		}
+	}()
 	defer srv.Close()
 
 	// 3. Open the browser to the auth URL.
 	fmt.Println("→ opening browser to authorize…")
-	_ = openBrowser(req.AuthCodeURL)
+	if err := openBrowser(req.AuthCodeURL); err != nil {
+		fmt.Println("  (couldn't open a browser automatically; open this URL manually:)")
+		fmt.Println("  " + req.AuthCodeURL)
+	}
 
 	// 4. Wait for callback.
 	var cb oauth.CallbackParams
@@ -111,8 +117,13 @@ func callbackHandler(ch chan<- oauth.CallbackParams) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		ch <- oauth.CallbackParams{
+		// Non-blocking send: only the first callback is consumed; a stray
+		// second callback must not block this handler goroutine forever.
+		select {
+		case ch <- oauth.CallbackParams{
 			Code: q.Get("code"), State: q.Get("state"), Iss: q.Get("iss"), Error: q.Get("error"),
+		}:
+		default:
 		}
 		fmt.Fprintln(w, "You may close this tab and return to the terminal.")
 	})
@@ -120,9 +131,6 @@ func callbackHandler(ch chan<- oauth.CallbackParams) http.Handler {
 }
 
 func openBrowser(raw string) error {
-	if _, err := url.Parse(raw); err != nil {
-		return err
-	}
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", raw).Start()
