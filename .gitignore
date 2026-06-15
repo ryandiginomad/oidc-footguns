@@ -1,0 +1,4 @@
+# binaries
+/oauthclient
+# local token store written during manual runs
+*.tokens.json
