@@ -1,0 +1,134 @@
+// Command oauthclient runs an authorization-code + PKCE OIDC flow against the
+// built-in mock provider (default) and prints each step with secrets masked.
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+
+	"github.com/ryandiginomad/oidc-footguns/internal/mockidp"
+	"github.com/ryandiginomad/oidc-footguns/internal/oauth"
+	"github.com/ryandiginomad/oidc-footguns/internal/tokenstore"
+)
+
+func mask(s string) string {
+	if len(s) <= 8 {
+		return "********"
+	}
+	return s[:4] + "…" + s[len(s)-4:]
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx := context.Background()
+	clientID := "demo-client"
+
+	// 1. Start the built-in mock provider.
+	idp := mockidp.New(clientID)
+	idpSrv := httptest.NewServer(idp.Handler())
+	defer idpSrv.Close()
+	idp.SetIssuer(idpSrv.URL)
+	fmt.Println("→ mock OIDC provider at", idpSrv.URL)
+
+	provider, err := oidc.NewProvider(ctx, idpSrv.URL)
+	if err != nil {
+		return err
+	}
+	verifier := provider.Verifier(&oidc.Config{ClientID: clientID})
+
+	// 2. Start localhost callback server on a random port.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	redirectURI := fmt.Sprintf("http://%s/callback", ln.Addr().String())
+
+	f := &oauth.Flow{
+		ClientID: clientID, AuthURL: idpSrv.URL + "/authorize", TokenURL: idpSrv.URL + "/token",
+		RedirectURI: redirectURI, Scopes: []string{"openid"}, Issuer: idpSrv.URL,
+	}
+	req, err := f.Start()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("→ generated state=%s nonce=%s pkce_verifier=%s (S256)\n",
+		mask(req.State), mask(req.Nonce), mask(req.Verifier))
+
+	cbCh := make(chan oauth.CallbackParams, 1)
+	srv := &http.Server{Handler: callbackHandler(cbCh)}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	// 3. Open the browser to the auth URL.
+	fmt.Println("→ opening browser to authorize…")
+	_ = openBrowser(req.AuthCodeURL)
+
+	// 4. Wait for callback.
+	var cb oauth.CallbackParams
+	select {
+	case cb = <-cbCh:
+	case <-time.After(60 * time.Second):
+		return fmt.Errorf("timed out waiting for callback")
+	}
+	fmt.Printf("→ callback received: code=%s state=%s iss=%s\n",
+		mask(cb.Code), mask(cb.State), cb.Iss)
+
+	// 5. Finish: validate + exchange + verify.
+	res, err := f.Finish(ctx, req, cb, verifier)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("→ flow OK. subject=%s access_token=%s\n", res.Subject, mask(res.AccessToken))
+
+	// 6. Persist tokens 0600.
+	path := "demo.tokens.json"
+	if err := tokenstore.Save(path, tokenstore.Tokens{
+		AccessToken: res.AccessToken, RefreshToken: res.RefreshToken, IDToken: res.IDToken,
+	}); err != nil {
+		return err
+	}
+	fmt.Println("→ tokens saved 0600 to", path)
+	return nil
+}
+
+func callbackHandler(ch chan<- oauth.CallbackParams) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		ch <- oauth.CallbackParams{
+			Code: q.Get("code"), State: q.Get("state"), Iss: q.Get("iss"), Error: q.Get("error"),
+		}
+		fmt.Fprintln(w, "You may close this tab and return to the terminal.")
+	})
+	return mux
+}
+
+func openBrowser(raw string) error {
+	if _, err := url.Parse(raw); err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", raw).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", raw).Start()
+	default:
+		return exec.Command("xdg-open", raw).Start()
+	}
+}
