@@ -1,14 +1,20 @@
 package state
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestNewRandomString_lengthAndUniqueness(t *testing.T) {
 	a, err := NewRandomString()
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
-	if len(a) < 43 { // 32 bytes base64url (no pad) = 43 chars
+	if len(a) != 43 { // 32 bytes base64url (no pad) = 43 chars
 		t.Fatalf("token too short: %d", len(a))
+	}
+	if strings.ContainsAny(a, "+/=") {
+		t.Fatalf("output must be URL-safe (no + / =): %q", a)
 	}
 	b, _ := NewRandomString()
 	if a == b {
