@@ -12,13 +12,13 @@ type Pair struct {
 }
 
 // New returns a fresh S256 PKCE pair using the official x/oauth2 helpers.
-func New() (Pair, error) {
+func New() Pair {
 	v := oauth2.GenerateVerifier()
 	return Pair{
 		Verifier:  v,
 		Challenge: oauth2.S256ChallengeFromVerifier(v),
 		Method:    "S256",
-	}, nil
+	}
 }
 
 // ChallengeFromVerifier derives the S256 challenge for a given verifier.
