@@ -89,3 +89,23 @@ func TestAttack_replayedNonceRejected(t *testing.T) {
 		t.Fatal("replayed/mismatched nonce must be rejected")
 	}
 }
+
+// TestAttack_wrongAudienceRejected: a validly-signed id_token minted for a
+// DIFFERENT audience must be rejected by go-oidc's audience check.
+func TestAttack_wrongAudienceRejected(t *testing.T) {
+	ctx := context.Background()
+	clientID := "test-client"
+	idp, base := startIDP(t, clientID)
+
+	provider, err := oidc.NewProvider(ctx, base)
+	if err != nil {
+		t.Fatalf("discovery: %v", err)
+	}
+	verifier := provider.Verifier(&oidc.Config{ClientID: clientID})
+
+	// Mint a correctly-signed token, but for a different audience.
+	token := idp.SignIDToken("some-nonce", "a-different-client", base)
+	if _, err := verifier.Verify(ctx, token); err == nil {
+		t.Fatal("id_token minted for a different audience must be rejected")
+	}
+}

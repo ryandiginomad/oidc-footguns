@@ -1,6 +1,12 @@
 // Package oauth is the authorization-code + PKCE flow engine. It composes the
-// hand-written footgun defences (state, nonce, iss, PKCE-S256, redirect
-// allowlist) with x/oauth2 (exchange) and coreos/go-oidc (id_token verify).
+// hand-written footgun defences (state CSRF, nonce replay, RFC 9207 issuer
+// mix-up) with x/oauth2 (exchange + S256 PKCE) and coreos/go-oidc (id_token
+// signature/aud/iss/exp verification).
+//
+// Note: redirect_uri uses a fixed loopback address; the internal/redirect
+// allowlist is intentionally NOT wired into this MVP flow engine (enforcement
+// currently relies on the provider's registered-redirect_uri match). Wiring it
+// in is tracked as a known limitation.
 package oauth
 
 import (
