@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // Tokens is the persisted credential set.
@@ -19,13 +20,41 @@ type Tokens struct {
 	IDToken      string `json:"id_token"`
 }
 
-// Save writes tokens to path with 0600 permissions.
+// Save writes tokens to path with 0600 permissions, atomically. It writes to a
+// temp file in the same directory (created 0600) and renames it into place, so
+// the result is always 0600 even if path already existed with looser perms, and
+// a crash never leaves a partially-written token file.
 func Save(path string, t Tokens) error {
 	b, err := json.Marshal(t)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o600)
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tokens-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	// CreateTemp makes the file 0600 already; be explicit in case of umask quirks.
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Load reads tokens from path, refusing files with permissions looser than 0600.
