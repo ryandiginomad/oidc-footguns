@@ -10,6 +10,38 @@ go run ./cmd/oauthclient
 
 This starts an in-process mock OIDC provider, runs the full authorization-code + PKCE flow, and saves tokens to `demo.tokens.json` (0600). Each step is printed with secrets masked.
 
+### Machine-to-machine (Client Credentials)
+
+```bash
+go run ./cmd/oauthclient -mode m2m
+```
+
+Runs the Client Credentials grant against the built-in mock provider configured
+as a confidential client. There is no browser and no user — and therefore no
+`id_token`. Code that expects a user identity from this grant is a footgun the
+package structurally prevents (the result type has no subject/id_token field).
+
+### Use a real provider (Google)
+
+The client is plug-in-ready for a live provider. To run it against Google:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   create an **OAuth client ID** of type *Desktop app* (or *Web application*).
+2. Add `http://127.0.0.1:8080/callback` as an authorized redirect URI.
+3. Export the credentials (never commit them):
+
+   ```bash
+   export GOOGLE_OAUTH_CLIENT_ID="...apps.googleusercontent.com"
+   export GOOGLE_OAUTH_CLIENT_SECRET="..."
+   ```
+
+4. Build the Google flow with `provider.Google("http://127.0.0.1:8080/callback")`
+   and drive it exactly like the mock flow. Credentials are read only from the
+   environment; a missing one fails closed.
+
+> The automated test suite never contacts Google — provider integration is a
+> documented, user-run path so the tests stay fully hermetic.
+
 ## The footguns, and how they're defended
 
 | Footgun | Defence | Where |
@@ -21,6 +53,8 @@ This starts an in-process mock OIDC provider, runs the full authorization-code +
 | id_token forgery | signature / `aud` / `iss` / `exp` via `coreos/go-oidc` JWKS | `internal/oauth → coreos/go-oidc` |
 | Token at rest | atomic 0600 write, refuses insecure perms | `internal/tokenstore` |
 | Open redirect | exact-match `redirect_uri` allowlist (see limitations) | `internal/redirect` |
+| M2M token mistaken for a user login | Client Credentials grant returns NO id_token by design | `internal/clientcreds` |
+| Stale refresh token reuse | rotation: adopt the new refresh token, reject the old | `internal/oauth` (`Refresh`) + `internal/mockidp` |
 
 Signature and standard-claim verification is delegated to the maintained `coreos/go-oidc` library — hand-rolling JWT crypto is itself a footgun. The hand-written defences are the request-binding checks the library leaves to the caller (`nonce`, callback `iss`), plus `state`, PKCE-S256, and token-at-rest handling.
 
@@ -36,9 +70,9 @@ go test ./...
 
 ## Known limitations / roadmap
 
-- The `internal/redirect` exact-match allowlist is implemented and unit-tested but **not yet wired into the flow engine** — the CLI uses a fixed loopback `redirect_uri`, and enforcement currently relies on the provider's registered-redirect match. Wiring the allowlist into the flow is planned.
-- Token-at-rest uses an atomic 0600 file. Production should use an OS keychain (macOS Keychain / Windows Credential Manager / Linux Secret Service) — planned.
-- Confidential-client profile, the Client Credentials grant (machine-to-machine), and a live Google provider integration are planned (phase 2).
+- The `internal/redirect` exact-match allowlist is implemented and unit-tested but **not yet wired into the flow engine** — wiring it in is planned.
+- Token-at-rest uses an atomic 0600 file. Production should use an OS keychain — planned.
+- A live Google integration is wired (`internal/provider`) and documented above, but is exercised manually; an opt-in integration test gated behind an env flag is a possible follow-up.
 
 ## Requirements
 
