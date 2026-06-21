@@ -1,5 +1,6 @@
-// Command oauthclient runs an authorization-code + PKCE OIDC flow against the
-// built-in mock provider (default) and prints each step with secrets masked.
+// Command oauthclient runs an authorization-code + PKCE OIDC flow (default)
+// or a Client Credentials machine-to-machine flow (-mode m2m) against the
+// built-in mock provider, printing each step with secrets masked.
 package main
 
 import (

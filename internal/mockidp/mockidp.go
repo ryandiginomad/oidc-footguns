@@ -148,6 +148,8 @@ func (i *IDP) checkSecret(r *http.Request) bool {
 	}
 	got := r.Form.Get("client_secret")
 	// Constant-time compare to avoid a timing oracle on the secret.
+	// (subtle.ConstantTimeCompare is constant-time across equal-length inputs;
+	// it still reveals length — acceptable for this test mock.)
 	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
 }
 
