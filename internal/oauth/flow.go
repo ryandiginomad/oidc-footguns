@@ -12,6 +12,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
@@ -118,5 +119,33 @@ func (f *Flow) Finish(ctx context.Context, req *Request, cb CallbackParams, veri
 		RefreshToken: tok.RefreshToken,
 		IDToken:      rawID,
 		Subject:      idt.Subject,
+	}, nil
+}
+
+// RefreshResult is the outcome of a refresh-token exchange. Callers MUST persist
+// RefreshToken and discard the token they passed in: providers that rotate
+// refresh tokens invalidate the old one, and reusing it signals theft.
+type RefreshResult struct {
+	AccessToken  string
+	RefreshToken string
+	Expiry       time.Time
+}
+
+// Refresh exchanges a refresh token for a new access token, adopting any rotated
+// refresh token the provider returns. It uses x/oauth2's TokenSource, which
+// sends grant_type=refresh_token with the client's credentials.
+func (f *Flow) Refresh(ctx context.Context, refreshToken string) (*RefreshResult, error) {
+	if refreshToken == "" {
+		return nil, errors.New("refresh: empty refresh token")
+	}
+	src := f.oauthConfig().TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken})
+	tok, err := src.Token()
+	if err != nil {
+		return nil, err // a rotated/stale token fails here (fail-closed)
+	}
+	return &RefreshResult{
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		Expiry:       tok.Expiry,
 	}, nil
 }
