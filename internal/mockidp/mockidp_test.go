@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 )
 
@@ -139,7 +138,6 @@ func TestToken_authCodeStillWorks(t *testing.T) {
 	if body["id_token"] == nil {
 		t.Fatal("auth-code must still return an id_token")
 	}
-	_ = strings.TrimSpace // keep import if unused elsewhere
 }
 
 func TestDiscoveryAndJWKS(t *testing.T) {
