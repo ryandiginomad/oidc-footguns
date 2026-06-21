@@ -6,6 +6,7 @@ package mockidp
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -22,13 +23,16 @@ import (
 
 // IDP is an in-process mock OIDC provider.
 type IDP struct {
-	clientID string
-	key      *rsa.PrivateKey
-	kid      string
+	clientID     string
+	clientSecret string // when non-empty, /token requires a matching client_secret
+	key          *rsa.PrivateKey
+	kid          string
 
-	mu     sync.Mutex
-	issuer string
-	codes  map[string]authReq // code -> request context (nonce, challenge)
+	mu            sync.Mutex
+	issuer        string
+	codes         map[string]authReq // code -> request context (nonce, challenge)
+	validRefresh  map[string]struct{} // currently-valid refresh tokens (rotation set)
+	issuedRefresh []string            // every refresh token minted (test assertions)
 }
 
 type authReq struct {
@@ -40,10 +44,11 @@ type authReq struct {
 func New(clientID string) *IDP {
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	return &IDP{
-		clientID: clientID,
-		key:      key,
-		kid:      "mock-key-1",
-		codes:    map[string]authReq{},
+		clientID:     clientID,
+		key:          key,
+		kid:          "mock-key-1",
+		codes:        map[string]authReq{},
+		validRefresh: map[string]struct{}{},
 	}
 }
 
@@ -52,6 +57,24 @@ func (i *IDP) SetIssuer(iss string) {
 	i.mu.Lock()
 	i.issuer = iss
 	i.mu.Unlock()
+}
+
+// SetClientSecret turns this IDP into a confidential client: /token then
+// requires a matching client_secret on every grant.
+func (i *IDP) SetClientSecret(secret string) {
+	i.mu.Lock()
+	i.clientSecret = secret
+	i.mu.Unlock()
+}
+
+// IssuedRefreshTokens returns every refresh token minted this process, for
+// rotation assertions in tests.
+func (i *IDP) IssuedRefreshTokens() []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	out := make([]string, len(i.issuedRefresh))
+	copy(out, i.issuedRefresh)
+	return out
 }
 
 // Handler returns the provider's HTTP handler.
@@ -114,9 +137,53 @@ func (i *IDP) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
-// token exchanges a code for tokens, embedding nonce into the id_token.
+// checkSecret reports whether the request carries the configured client_secret.
+// If no secret is configured (public client) it always passes.
+func (i *IDP) checkSecret(r *http.Request) bool {
+	i.mu.Lock()
+	want := i.clientSecret
+	i.mu.Unlock()
+	if want == "" {
+		return true
+	}
+	got := r.Form.Get("client_secret")
+	// Constant-time compare to avoid a timing oracle on the secret.
+	return subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
+}
+
+// mintRefresh creates, records, and returns a fresh refresh token.
+func (i *IDP) mintRefresh() string {
+	rt := "refresh-" + randHex()
+	i.mu.Lock()
+	i.validRefresh[rt] = struct{}{}
+	i.issuedRefresh = append(i.issuedRefresh, rt)
+	i.mu.Unlock()
+	return rt
+}
+
+// token dispatches on grant_type: authorization_code (existing), and the
+// phase-2 grants client_credentials and refresh_token.
 func (i *IDP) token(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+
+	if !i.checkSecret(r) {
+		http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Form.Get("grant_type") {
+	case "client_credentials":
+		i.tokenClientCredentials(w, r)
+	case "refresh_token":
+		i.tokenRefresh(w, r)
+	default: // authorization_code (and legacy/no grant_type) keep prior behaviour
+		i.tokenAuthCode(w, r)
+	}
+}
+
+// tokenAuthCode is the phase-1 behaviour, unchanged except for the secret check
+// already performed in token().
+func (i *IDP) tokenAuthCode(w http.ResponseWriter, r *http.Request) {
 	code := r.Form.Get("code")
 
 	i.mu.Lock()
@@ -142,8 +209,44 @@ func (i *IDP) token(w http.ResponseWriter, r *http.Request) {
 	idTok := i.signID(req.nonce, i.clientID, i.iss())
 	writeJSON(w, map[string]any{
 		"access_token":  "access-" + randHex(),
-		"refresh_token": "refresh-" + randHex(),
+		"refresh_token": i.mintRefresh(),
 		"id_token":      idTok,
+		"token_type":    "Bearer",
+		"expires_in":    3600,
+	})
+}
+
+// tokenClientCredentials issues an access token for the machine client. There is
+// NO user, so it returns NO id_token and NO nonce — emitting one would be wrong.
+func (i *IDP) tokenClientCredentials(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, map[string]any{
+		"access_token":  "access-" + randHex(),
+		"refresh_token": i.mintRefresh(),
+		"token_type":    "Bearer",
+		"expires_in":    3600,
+	})
+}
+
+// tokenRefresh rotates the refresh token: the presented token must be currently
+// valid; on success it is invalidated and a new one is returned. Reuse of a
+// rotated token is rejected (detects refresh-token replay / theft).
+func (i *IDP) tokenRefresh(w http.ResponseWriter, r *http.Request) {
+	rt := r.Form.Get("refresh_token")
+
+	i.mu.Lock()
+	_, ok := i.validRefresh[rt]
+	if ok {
+		delete(i.validRefresh, rt) // single-use: rotate
+	}
+	i.mu.Unlock()
+	if !ok {
+		http.Error(w, `{"error":"invalid_grant","error_description":"unknown or rotated refresh token"}`, http.StatusBadRequest)
+		return
+	}
+
+	writeJSON(w, map[string]any{
+		"access_token":  "access-" + randHex(),
+		"refresh_token": i.mintRefresh(),
 		"token_type":    "Bearer",
 		"expires_in":    3600,
 	})
@@ -167,6 +270,12 @@ func (i *IDP) signID(nonce, aud, iss string) string {
 	}
 	raw, _ := jwt.Signed(sig).Claims(cl).Claims(map[string]any{"nonce": nonce}).Serialize()
 	return raw
+}
+
+// ChallengeFromVerifierForTest exposes the S256 challenge derivation for tests
+// that need to drive /authorize directly. Test-support only.
+func ChallengeFromVerifierForTest(verifier string) string {
+	return pkce.ChallengeFromVerifier(verifier)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
