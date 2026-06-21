@@ -23,12 +23,13 @@ import (
 
 // Flow holds static config for one client.
 type Flow struct {
-	ClientID    string
-	AuthURL     string
-	TokenURL    string
-	RedirectURI string
-	Scopes      []string
-	Issuer      string // expected issuer (for RFC 9207 callback iss check)
+	ClientID     string
+	ClientSecret string // non-empty = confidential client (sent to token endpoint)
+	AuthURL      string
+	TokenURL     string
+	RedirectURI  string
+	Scopes       []string
+	Issuer       string // expected issuer (for RFC 9207 callback iss check)
 }
 
 // Request is the per-flow state we must remember between Start and Finish.
@@ -49,10 +50,11 @@ type Result struct {
 
 func (f *Flow) oauthConfig() *oauth2.Config {
 	return &oauth2.Config{
-		ClientID:    f.ClientID,
-		RedirectURL: f.RedirectURI,
-		Scopes:      f.Scopes,
-		Endpoint:    oauth2.Endpoint{AuthURL: f.AuthURL, TokenURL: f.TokenURL},
+		ClientID:     f.ClientID,
+		ClientSecret: f.ClientSecret,
+		RedirectURL:  f.RedirectURI,
+		Scopes:       f.Scopes,
+		Endpoint:     oauth2.Endpoint{AuthURL: f.AuthURL, TokenURL: f.TokenURL},
 	}
 }
 
