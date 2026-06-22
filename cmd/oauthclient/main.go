@@ -1,9 +1,11 @@
-// Command oauthclient runs an authorization-code + PKCE OIDC flow against the
-// built-in mock provider (default) and prints each step with secrets masked.
+// Command oauthclient runs an authorization-code + PKCE OIDC flow (default)
+// or a Client Credentials machine-to-machine flow (-mode m2m) against the
+// built-in mock provider, printing each step with secrets masked.
 package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
+	"github.com/ryandiginomad/oidc-footguns/internal/clientcreds"
 	"github.com/ryandiginomad/oidc-footguns/internal/mockidp"
 	"github.com/ryandiginomad/oidc-footguns/internal/oauth"
 	"github.com/ryandiginomad/oidc-footguns/internal/tokenstore"
@@ -28,13 +31,26 @@ func mask(s string) string {
 }
 
 func main() {
-	if err := run(); err != nil {
+	mode := flag.String("mode", "authcode", "flow to demo: authcode | m2m")
+	flag.Parse()
+
+	var err error
+	switch *mode {
+	case "authcode":
+		err = runAuthCode()
+	case "m2m":
+		err = runM2M()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown -mode %q (want authcode | m2m)\n", *mode)
+		os.Exit(2)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func runAuthCode() error {
 	ctx := context.Background()
 	clientID := "demo-client"
 
@@ -110,6 +126,35 @@ func run() error {
 		return err
 	}
 	fmt.Println("→ tokens saved 0600 to", path)
+	return nil
+}
+
+// runM2M demonstrates the Client Credentials grant against the built-in mock
+// provider configured as a confidential client. No browser, no id_token.
+func runM2M() error {
+	ctx := context.Background()
+	clientID := "demo-machine"
+	secret := "demo-m2m-secret"
+
+	idp := mockidp.New(clientID)
+	idpSrv := httptest.NewServer(idp.Handler())
+	defer idpSrv.Close()
+	idp.SetIssuer(idpSrv.URL)
+	idp.SetClientSecret(secret)
+	fmt.Println("→ mock OIDC provider at", idpSrv.URL, "(confidential client)")
+
+	cfg := clientcreds.Config{
+		ClientID:     clientID,
+		ClientSecret: secret,
+		TokenURL:     idpSrv.URL + "/token",
+		Scopes:       []string{"api.read"},
+	}
+	res, err := cfg.Token(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("→ M2M token OK. access_token=%s type=%s (no id_token: there is no user)\n",
+		mask(res.AccessToken), res.TokenType)
 	return nil
 }
 
