@@ -1,6 +1,6 @@
 <!-- nav -->
-[English](../en/01-concepts.md) · **繁體中文** · [简中](../zh-Hans/01-concepts.md)
-[« 上一章](—) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)
+[English](../en/01-concepts.md) · **繁體中文** · [简体中文](../zh-Hans/01-concepts.md)
+[« 00-overview](./00-overview.md) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)
 
 # 第 1 章 — 核心觀念：從第一原理理解 OAuth 2.0 與 OIDC
 
@@ -225,5 +225,5 @@ flowchart TB
 ---
 
 <!-- nav -->
-[English](../en/01-concepts.md) · **繁體中文** · [简中](../zh-Hans/01-concepts.md)
-[« 上一章](—) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)
+[English](../en/01-concepts.md) · **繁體中文** · [简体中文](../zh-Hans/01-concepts.md)
+[« 00-overview](./00-overview.md) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)

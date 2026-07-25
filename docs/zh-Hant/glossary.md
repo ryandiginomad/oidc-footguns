@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/glossary.md) · **繁體中文** · [简中](../zh-Hans/glossary.md)
+[English](../en/glossary.md) · **繁體中文** · [简体中文](../zh-Hans/glossary.md)
 [« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
 
 # 詞彙表
@@ -100,5 +100,5 @@ refresh token，舊的則直接作廢——絕不重複使用。本專案的 moc
 
 ---
 
-[English](../en/glossary.md) · **繁體中文** · [简中](../zh-Hans/glossary.md)
+[English](../en/glossary.md) · **繁體中文** · [简体中文](../zh-Hans/glossary.md)
 [« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —

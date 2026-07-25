@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/02-footguns.md) · **繁體中文** · [简中](../zh-Hans/02-footguns.md)
+[English](../en/02-footguns.md) · **繁體中文** · [简体中文](../zh-Hans/02-footguns.md)
 [« 01-concepts](./01-concepts.md) · [index](../README.md) · [03-architecture »](./03-architecture.md)
 
 # 第 2 章 — Footgun 們，以及它們如何被防禦
@@ -180,5 +180,5 @@ sequenceDiagram
 ---
 
 <!-- nav -->
-[English](../en/02-footguns.md) · **繁體中文** · [简中](../zh-Hans/02-footguns.md)
+[English](../en/02-footguns.md) · **繁體中文** · [简体中文](../zh-Hans/02-footguns.md)
 [« 01-concepts](./01-concepts.md) · [index](../README.md) · [03-architecture »](./03-architecture.md)

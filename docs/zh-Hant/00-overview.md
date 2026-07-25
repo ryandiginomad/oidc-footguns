@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/00-overview.md) · **繁體中文** · [简中](../zh-Hans/00-overview.md)
+[English](../en/00-overview.md) · **繁體中文** · [简体中文](../zh-Hans/00-overview.md)
 — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
 
 # 第 0 章 — 總覽
@@ -61,5 +61,5 @@ go run ./cmd/oauthclient
 ---
 
 <!-- nav -->
-[English](../en/00-overview.md) · **繁體中文** · [简中](../zh-Hans/00-overview.md)
+[English](../en/00-overview.md) · **繁體中文** · [简体中文](../zh-Hans/00-overview.md)
 — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
