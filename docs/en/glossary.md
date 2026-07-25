@@ -1,6 +1,6 @@
 <!-- nav -->
 prev: [« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/glossary.md) · [简体中文](../zh-Hans/glossary.md)
 
 # Glossary
 

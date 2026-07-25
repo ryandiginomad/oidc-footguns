@@ -1,6 +1,6 @@
 <!-- nav -->
 prev: [« 02-footguns](./02-footguns.md) · [index](../README.md) · [next: glossary »](./glossary.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/03-architecture.md) · [简体中文](../zh-Hans/03-architecture.md)
 
 # Chapter 3 — Architecture: how the code is put together
 
@@ -365,4 +365,4 @@ that you can see where each idea lives in the code.
 
 <!-- nav -->
 prev: [« 02-footguns](./02-footguns.md) · [index](../README.md) · [next: glossary »](./glossary.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/03-architecture.md) · [简体中文](../zh-Hans/03-architecture.md)

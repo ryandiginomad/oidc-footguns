@@ -1,6 +1,6 @@
 <!-- nav -->
 prev: — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/00-overview.md) · [简体中文](../zh-Hans/00-overview.md)
 
 # Chapter 0 — Overview
 
@@ -108,4 +108,4 @@ the footgun-by-footgun walkthrough concrete instead of abstract.
 
 <!-- nav -->
 prev: — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/00-overview.md) · [简体中文](../zh-Hans/00-overview.md)

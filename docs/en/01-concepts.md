@@ -1,6 +1,6 @@
 <!-- nav -->
 prev: — · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/01-concepts.md) · [简体中文](../zh-Hans/01-concepts.md)
 
 # Chapter 1 — Core concepts: OAuth 2.0 and OIDC from first principles
 
@@ -390,4 +390,4 @@ defence works. Read it next.
 
 <!-- nav -->
 prev: — · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/01-concepts.md) · [简体中文](../zh-Hans/01-concepts.md)

@@ -1,6 +1,6 @@
 <!-- nav -->
 prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/02-footguns.md) · [简体中文](../zh-Hans/02-footguns.md)
 
 # Chapter 2 — The footguns, and how they're defended
 
@@ -411,4 +411,4 @@ way it is.
 
 <!-- nav -->
 prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
-· 繁中 (Phase 2) · 简中 (Phase 2)
+**English** · [繁體中文](../zh-Hant/02-footguns.md) · [简体中文](../zh-Hans/02-footguns.md)
