@@ -2,140 +2,132 @@
 [English](../en/03-architecture.md) · **繁體中文** · [简体中文](../zh-Hans/03-architecture.md)
 [« 02-footguns](./02-footguns.md) · [index](../README.md) · [glossary »](./glossary.md)
 
-# 第三章 — 架構：程式碼是怎麼組起來的
+# 第 3 章：程式碼是怎麼擺的
 
-第一、二章回答了「OAuth/OIDC 是什麼」以及「每個防線為什麼存在」。這一章要回答一個不同的問題：**如果你冷不防打開這個 repo，該怎麼找到方向？程式碼為什麼被切成現在這樣？**
+第 2 章那些檢查，全部塞進同一個函式也做得出來。把值生出來、組網址、接住 callback、比對、兌換、驗證、把 token 存好。單一檔案三百行，整套測試照樣全綠。
 
-簡短版本是：這個專案是一個單純的 OAuth/OIDC **Client**（relying party，依賴方），而每個跟安全相關的決策都被拆成一個獨立的小套件，讓那個決策容易被*找到*、容易*單獨測試*，而且很難*不小心*出錯。一個要翻三個檔案、散落在一個 500 行函式裡才能看見的 footgun（自傷陷阱），遲早會被踩到；但一個住在 `internal/pkce`、自帶測試檔的 footgun，才是你能推理清楚的。
+半年後，你帶著一個問題回來打開那個檔案：nonce 現在還有在比對嗎？除了把整個函式讀一遍，沒有更小的東西回答得了你。你要找的那個比對，是兌換那堆管線中間的一個 `if`；如果三月某次重構把它拔掉了，畫面看起來一模一樣。第 2 章那九個洞全都有這個性質。每一個都在自己缺席的那一格隱形，而能抓到那次刪除的測試，剛好是沒人想到要寫的那一支。
 
-如果這一章你只記得一句話：**flow engine（`internal/oauth`）是指揮，其他每個 `internal/*` 套件都是它指揮的一項樂器，而真正危險的加密學被刻意交給有人維護的函式庫去做。**
-
----
-
-## 1. Client（relying party）的結構
-
-這裡的一切都是一個 *client*。沒有產品伺服器、沒有使用者資料庫、沒有 web 框架 —— 只有正確驅動一個 authorization-code + PKCE flow（以及一個 machine-to-machine flow）、並安全處理回傳結果的程式碼。正是這個窄範圍的聚焦，讓整個版面小到可以放進你的腦子裡。
-
-以下是完整的目錄樹，附上每個部分一句話的職責：
+所以這份程式碼是往另一個方向切的。一個決策一個 package，旁邊就擺它的測試檔，再由單獨一具引擎照固定順序把它們叫過來。`internal/pkce` 連 import 和 doc comment 一起算，二十七行。它照樣是一個 package，因為一道有地址的防禦，才是別人走得過去查看的防禦。
 
 ```
-cmd/oauthclient/         進入點 — 把所有東西接起來、跑 demo
+cmd/oauthclient/   進入點：把零件接起來，跑 demo
 internal/
-  oauth/                 flow engine（Start / Finish / Refresh）— 指揮
-  state/                 不可猜測的隨機值 + constant-time 比對
-  pkce/                  只支援 S256 的 PKCE pair（沒有 'plain' — 降級路徑根本不存在）
-  oidcverify/            go-oidc 不會幫你做的 caller-side 檢查（nonce、callback iss）
-  tokenstore/            token-at-rest：atomic 0600 檔案，拒絕不安全的權限
-  clientcreds/           machine-to-machine grant — 刻意不回傳 id_token
-  provider/              給真實 provider（如 Google）預先組好的 Flow 設定、環境變數讀憑證
-  redirect/              exact-match 的 redirect_uri allowlist（見 §4 — 尚未接進 flow）
-  mockidp/               一個真的會簽章的 OIDC provider，只用於 demo + hermetic 測試
+  oauth/           flow 引擎：Start / Finish / Refresh
+  state/           256 bit 隨機值，常數時間比對
+  pkce/            只給 S256 的 verifier/challenge 組
+  oidcverify/      go-oidc 留給呼叫端的那兩項檢查
+  tokenstore/      原子性的 0600 token 檔，拒讀權限太鬆的
+  clientcreds/     機器對機器的 grant，不帶 id_token
+  provider/        Google 的 endpoint，憑證從環境變數來
+  redirect/        精確比對的 redirect_uri allowlist（尚未接上，見 §4）
+  mockidp/         會簽章的 OIDC provider，給 demo 和測試用
 ```
 
-### `cmd/oauthclient` — 進入點與組裝
-
-`main.go` 是唯一一個把所有部件組裝起來的地方，讀它是了解 runtime 樣貌最快的方式。它有兩個模式，靠一個 flag 選擇：
-
-- `-mode authcode`（預設）跑完整的瀏覽器 flow：啟動 in-process 的 mock provider、對它建一個 `coreos/go-oidc` verifier、在 localhost 開一個**隨機**埠號的 callback 伺服器（`127.0.0.1:0`）、開瀏覽器到 authorization URL、等待 redirect、然後呼叫 flow engine 並儲存 token。
-- `-mode m2m` 對同一個 mock provider（設定為 confidential client）跑 Client Credentials grant —— 沒有瀏覽器、沒有使用者、沒有 `id_token`。
-
-`main.go` 裡有兩個細節值得留意，因為它們反映的是這個專案的價值觀，而不是隨手寫的：
-
-1. **列印時遮蔽敏感資訊。** 一個小小的 `mask()` helper 會把 `access-abc…xyz` 變成 `abc…xyz`，讓 demo 可以旁白每個步驟，同時真正的 token 永遠不會完整地留在你的終端機捲軸紀錄或螢幕錄影裡。
-2. **Callback handler 是 non-blocking 的。** 一個意外的第二次 callback（重整、雙擊）絕不能卡死 handler 的 goroutine，所以它用 `select { case ch <- …: default: }` 送出後就繼續往下走。
-
-不過，所有跟安全相關的東西都住在 `main.go` *之下*的 `internal/` 裡。進入點只負責組裝；它本身不對安全性做任何決策。
-
-### `internal/oauth` — flow engine（指揮）
-
-這是整個專案的核心。`flow.go` 定義了三個型別，描述一次 flow 的生命週期：
-
-- **`Flow`** — 一個 client 的*靜態*設定：`ClientID`、`ClientSecret`、`AuthURL`、`TokenURL`、`RedirectURI`、`Scopes`，以及預期的 `Issuer`。建一次，重複使用。
-- **`Request`** — *每次 flow* 的狀態，必須在「redirect 出去」跟「redirect 回來」之間存活：為*這次*登入嘗試產生的 `State`、`Nonce`、PKCE `Verifier`，加上要送使用者去的 `AuthCodeURL`。這正是 `state` 和 `nonce` 這兩道防線所依賴的「記住我送出了什麼，才能檢查回來的東西」狀態。
-- **`Result`** — 一次完成的 flow 的結果：token 加上驗證過的 `Subject`。
-
-這個 engine 對外開放三個方法，依序讀它們，*就等於*把第一章的 flow 重讀一次：
-
-- **`Start()`** 向 `internal/state` 要一組新鮮的 `state` 和 `nonce`，向 `internal/pkce` 要一組 S256 pair，然後用 `x/oauth2` 把這三者全部組進 authorization URL。
-- **`Finish()`** 按照刻意安排的順序跑檢查 —— 先拒絕 authorization error、比對 `state`（constant-time）、檢查 callback 的 `iss`，*然後*才交換 code（連同 PKCE verifier 一起送出）、*然後*透過 go-oidc 驗證 `id_token` 的簽章、*最後*才檢查 `nonce`。這個順序不是裝飾性的：不需要網路的、便宜的「request 綁定」檢查要在 token 交換之前跑；而 nonce 檢查要等到簽章被證實為真之後才跑（在一個未驗證的 token 上檢查一個 claim 是沒有意義的）。
-- **`Refresh()`** 用 refresh token 換一個新的 access token，並且**採用 provider 回傳的任何輪替過的 refresh token** —— 呼叫端被這個型別的 doc comment 告知：要保存新的、丟棄舊的，因為重複使用一個已輪替的 token，正是 provider 用來偵測憑證被竊的訊號。
-
-Flow engine 本身不*實作*各個防線；它*指揮*它們。它呼叫的每一個檢查,都是一行程式碼委派給下面某個聚焦的套件。
-
-### 單一職責的防線套件們
-
-底下每一個套件都刻意做得很小。小到整個介面一眼就能看完,它的測試檔也能窮舉涵蓋通過路徑*以及*每一種拒絕路徑。
-
-- **`internal/state`** — 為 `state` 和 `nonce` 產生帶有 256 位元熵（32 bytes、base64url）的加密學隨機字串,並提供 `ConstantTimeEqual`,一個建立在 `crypto/subtle` 之上、timing-safe 的比對函式。Flow engine 裡的 `state` 檢查、以及 `oidcverify` 裡的 `nonce`/`iss` 檢查,都走這同一個比對函式,讓 timing-safety 這個性質只在一個地方被保證,而不是每個呼叫點各自重新實作(然後各自實作錯)。
-- **`internal/pkce`** — 用官方的 `x/oauth2` helper 產生**只支援 S256** 的 verifier/challenge pair。API 裡刻意*完全沒有* `plain` 選項;第二章提到的降級 footgun 不是靠「防住它」處理,而是被弄成**結構上不可能發生** —— 你無法向這個套件要求那個不安全的變體,因為它根本不存在。
-- **`internal/oidcverify`** — JWT 函式庫留給*你*自己做的兩項檢查:`CheckNonce`(驗證過的 `id_token` 裡的 `nonce` claim,是不是跟我為這次 request 產生的那個一致?)以及 `CheckIssuer`(callback 的 `iss` 參數,是不是跟我一開始鎖定的 issuer 一致 —— RFC 9207 的 mix-up 防禦?)。兩者都**拒絕空值**:缺少 nonce 或缺少 `iss` 代表保護*不存在*,這被當成失敗處理,而不是放行。
-- **`internal/tokenstore`** — token-at-rest(靜態儲存)的處理。`Save` 先寫進同目錄下的一個暫存檔(建立時就是 `0600`)、明確 `chmod` 一次以閃避 umask 的怪癖、再 `rename` 到位 —— 所以結果是**原子性**的 `0600`,就算之前存在一個權限較寬鬆的舊檔也一樣,而且中途當機也不會留下寫到一半的 token 檔。`Load` 則直接拒絕讀取任何權限比 `0600` 寬鬆的 token 檔(fail-closed,見 §3)。
-- **`internal/clientcreds`** — machine-to-machine 的 Client Credentials grant。設計本身*就是*教訓所在:它的 `Result` 型別**沒有 `Subject` 欄位,也沒有 `IDToken` 欄位**。因為這個 grant 裡根本沒有使用者,所以也就沒有東西可能被誤認成一次登入。第一章提到的「授權(authorization)vs. 認證(authentication)」的區別,在這裡是靠*型別簽章*來強制執行,而不是靠一則要你小心一點的註解。
-- **`internal/provider`** — 為一個真實 provider(Google 的固定端點是寫死的)組出一個可以直接用的 `oauth.Flow`。憑證**只能從環境變數**讀取,少一個就直接回傳錯誤,而不是組出一個半設定好的 flow(fail-closed,見 §3)。
-- **`internal/redirect`** — 一個**exact-match**(完全比對)的 `redirect_uri` allowlist(prefix 比對和子字串比對都可被繞過,所以刻意不提供)。它已經完整實作且有單元測試,但誠實地說,它**尚未被接進 flow engine** —— 見 §4。
-
-### `internal/mockidp` — 讓整套系統自給自足的 provider
-
-`mockidp` 不是 client 的一部分;它扮演 **Authorization Server**,讓整套系統可以在零外部依賴的情況下跑起來、跑測試。它是一個貨真價實、正確的最小 provider:它為每個process 產生一把 RS256 金鑰、簽發真正的 `id_token` JWT,並且發布一份 discovery document *以及*一個 JWKS 端點,讓*真正的* `coreos/go-oidc` verifier 可以抓到它的公鑰,並用跟對 Google 一模一樣的方式驗證 token。它同時在 token 端點強制執行 PKCE、並輪替 refresh token,所以那些對抗性測試有一個真正的對手可以推。它在架構中的角色在 §3 有更完整的說明。
+這張清單裡沒有產品伺服器。沒有使用者資料庫，沒有 session 層，沒有 web 框架。在這裡的是 OAuth 意義上的 client：驅動整趟 flow、並處理回來那些東西的那個應用程式。
 
 ---
 
-## 2. 什麼是手寫的,什麼是委派出去的
+## 1. 零件，一個一個看
 
-這整個專案最重要的架構決策是**什麼「不要」自己寫。** 一個安全性 client,裡面充滿了你永遠不該自己動手寫的程式碼,也充滿了只有*你*才能寫的程式碼 —— 因為它依賴你的應用情境。把這條線畫對,就是「一個安全的 client」跟「一個看起來沒問題、其實有微妙漏洞的 client」的差別。
+### `cmd/oauthclient`，接線的地方
 
-這個專案遵循的規則是:
+它的 package comment 一句話交代了 runtime 的形狀：它「跑一趟 authorization-code + PKCE 的 OIDC flow（預設），或用 `-mode m2m` 跑 Client Credentials 的機器對機器 flow，對手是內建的 mock provider，每一步都印出來，祕密都遮過」。
 
-> 把加密學、以及標準化、不依賴情境的驗證,委派給有人維護的函式庫。只手寫那些函式庫*做不到*的、依賴 request 綁定的檢查 —— 因為那些檢查依賴只有你的 client 才握有的狀態。
+預設模式會把那台 provider 起起來，對它造一個 `coreos/go-oidc` verifier，在 `127.0.0.1:0` 開 callback 監聽讓作業系統挑一個閒著的 port，把瀏覽器送去 authorization URL，再把回來的東西交給 flow 引擎。`-mode m2m` 幾乎全部跳過。沒有監聽、沒有瀏覽器、沒有使用者，結尾也沒有 `id_token`。
 
-### 委派給 `coreos/go-oidc`(以及 `x/oauth2`)
+`main.go` 裡有兩個習慣，離開這個 demo 也還用得上。
 
-- **`id_token` 簽章驗證** —— 抓 provider 的 JWKS、比對 key ID、檢查 RSA/EC 簽章。這正是手刻加密學會死得最慘的地方:一些細微的錯誤(接受 `alg: none`、把簽章金鑰跟驗證金鑰搞混、金鑰輪替處理錯誤)往往是靜默且災難性的。
-- **標準 claim 驗證** —— `id_token` 本身的 `aud`、`iss`、`exp`。在 flow engine 裡這是單一一行 `verifier.Verify(ctx, rawID)` 呼叫;任何一種失敗都會回傳錯誤,flow 就此停止。
-- **Code 交換、PKCE 編碼、refresh 機制** —— `golang.org/x/oauth2` 負責組 authorization URL、執行 `/token` 交換、編碼 S256 的 PKCE 參數、並驅動 refresh-token 的 `TokenSource`。`clientcreds` 同樣用該函式庫的 `clientcredentials` helper 來處理 M2M grant。
+祕密送到終端機之前先遮掉。`mask()` 留頭四個字元和末四個字元，而八個字元以內的東西一律變成 `********`，不留線索。demo 因此可以把一趟真 flow 的每一步都旁白出來，同時你的捲軸紀錄或螢幕錄影裡不會留下一份還能用的 token。
 
-把這些委派出去不是偷懶 —— 這是*更安全*的選擇。一個有人維護的函式庫會拿到安全性修補;你自己 fork 出來的加密學程式碼不會。
+callback handler 從不阻塞。它在 `select` 裡往一個容量為一的 buffered channel 送，配一個 `default` 分支，所以多冒出來的第二次 callback（一次重整，或是某個連結預覽機器人去抓了那個網址）會被丟掉，不會有一條 goroutine 停在那裡陪整個行程活到最後。
 
-### 這個 repo 裡手寫的部分
+關於進入點的一個預期在這裡破掉，直說比繞著寫便宜。`main.go` 確實做了一個安全決策：`provider.Verifier(&oidc.Config{ClientID: clientID})` 把這個 client 願意接受的 audience 釘死了。它坐在接線層，沒有擺進引擎，為的是讓測試能塞自己的 verifier 進去。這筆交易，第 2 章從防禦那一側拆過。同一層完全沒有測試檔；`go test ./...` 對 `cmd/oauthclient` 印的是 `no test files`，整套測試碰得到的東西都住在 `internal/` 底下。
 
-以下是函式庫*做不到*的檢查,因為它們要拿回傳的東西,去跟只有你的 client 為這次特定登入所產生的狀態做比對:
+### `internal/oauth`，引擎
 
-- **`nonce` 綁定**(`oidcverify.CheckNonce`)—— go-oidc 會確認 token 是真的、沒過期,但只有*你*知道你在*這次* request 裡放了哪個 nonce。把驗證過的 token 綁回你的 request,是呼叫端的責任。
-- **Callback `iss` 檢查**(`oidcverify.CheckIssuer`,RFC 9207)—— 一種 mix-up 防禦,拿 redirect 裡的 issuer 跟你一開始鎖定的那個做比對。同樣地,只有你的 client 知道自己原本打算跟哪個 AS(Authorization Server)講話。
-- **`state` / CSRF**(`state` 套件 + flow engine 裡的比對)—— redirect 之前產生,callback 時檢查。純粹是 client 端的狀態。
-- **PKCE 限定為 S256**(`pkce`)—— 函式庫*本身可以*編碼 `plain`;「絕不提供它」這個安全性決策,才是手寫的部分。
-- **Token-at-rest**(`tokenstore`)—— token 怎麼存、存在哪裡,完全是 client 自己的責任;沒有任何 OAuth 函式庫會幫你做這件事。
+一百五十一行，五個型別，其中三個承載一次登入的狀態。這三個怎麼分，就是這個設計的大半。
+
+`Flow` 放不會動的東西：client id、可選的 secret、兩個 endpoint 網址、redirect URI、scope，以及你預期的 issuer。造一次，之後每次登入都用它。
+
+接著是不能不動的那一半：
+
+```go
+// Request is the per-flow state we must remember between Start and Finish.
+type Request struct {
+	State       string
+	Nonce       string
+	Verifier    string
+	AuthCodeURL string
+}
+```
+
+四個欄位，其中三個是為單獨一次登入嘗試生出來的祕密。這個 struct 回答的，是每個真實 client 站在重導向面前都得回答的問題：我得存什麼、存到哪，才能在瀏覽器回來的時候手上還有它？
+
+`State` 弄丟，callback 就沒有東西可以拿來比。`Verifier` 弄丟，兌換走不完。一張簽過名的短命 cookie 可以，一筆放在伺服器端的短期記錄也可以。引擎對選哪一種不表意見，但它把這四個值一一取了名字，你就沒辦法不小心跳過「要存在哪」這個問題。
+
+`Result` 把迴圈收起來：token 加上 `Subject`。那個 subject 讀自驗過的 `id_token`，callback 帶回來的東西一概不算數。
+
+三個 exported 方法讀起來就是第 1 章那趟 flow。`Start` 向 `internal/state` 要新的 `state` 和 `nonce`，向 `internal/pkce` 要一組 S256 pair，再讓 `x/oauth2` 把 authorization URL 圍著它們組出來。`Finish` 跑七個步驟，順序挑過兩次：不花錢的本機檢查排在網路來回之前，所以偽造的 callback 死的時候，手上那張 code 還沒被兌換過；而 nonce 比對排在簽章驗證之後，因為在那之前，那個 claim 只是攻擊者給的一串字。`Refresh` 會採用 provider 送回來的那張 refresh token，`RefreshResult` 的 doc comment 用大寫把義務寫死：呼叫端 MUST 存下新的那張，並丟掉自己遞進去的那張。
+
+那七步每一步都是一行，把工作交到別處，所以 `Finish` 的函式本體讀起來像一張清單，不像一段演算法。
+
+### 那些防禦 package
+
+剩下七個 package 每一個都小到一眼看得完，而且被越少東西 import 越好。同時拉進其中三個的，只有 `internal/oauth`。往下走，這張圖幾乎是平的：`oidcverify` import 了 `state`，其餘防禦 package 彼此沒有任何 import。平坦本身就是這樣切的目的。一個只知道一個決策的 package，改不動第二個決策。
+
+亂數和比對都住在 `internal/state`，總共二十九行。`NewRandomString` 從 `crypto/rand` 抽 32 個 byte 做 base64url 編碼，43 個字元裡帶著 256 bit 熵，而 `state` 和 `nonce` 共用這一支函式，因為需求一模一樣。`ConstantTimeEqual` 包住 `crypto/subtle`。那支函式的 doc comment 不替結果吹牛，老實記下長度不同時會提前短路，所以被比對的兩個值有多長，這件事沒被保護。
+
+PKCE 拿到一個 package 的理由跟它的大小無關。`New()` 回傳的 `Pair`，`Method` 是字面值 `"S256"`，而 package doc 提到 `plain` 只有一個用途：說明這個 package 刻意不提供那個方法。exported 的介面上沒有任何東西跟這句話牴觸。沒有參數、沒有選項、也沒有第二個建構函式生得出弱的那個變體，所以第 2 章 footgun 3 的降級在這裡沒有東西可以抓。
+
+`coreos/go-oidc` 不做的那兩項檢查，就是 `internal/oidcverify` 的全部，三十九行、兩個函式。兩支函式一共回五種錯誤字串，而那些字串就是規格：`nonce missing: cannot confirm replay protection`、`nonce mismatch: possible id_token replay`、`issuer not configured: cannot verify callback iss`、`iss missing from callback: cannot defend against mix-up`，以及 `iss mismatch: possible mix-up attack`。兩邊的比對都走 `state.ConstantTimeEqual`，時間安全這個性質因此只在一個地方被保證，不會每個呼叫點各自重寫一遍。
+
+檔案系統的活全被隔離在 `internal/tokenstore`。`Save` 在目標目錄裡開一個暫存檔，明確 chmod 成 `0600` 以防 umask 有意見，再 rename 就位；即使原本那裡躺著一個權限比較鬆的檔案，結果照樣是 `0600`，而且崩潰之後不會留下一份寫到一半的 token 檔。回程那道拒絕是一行 mode 算術，`if perm := fi.Mode().Perm(); perm&0o077 != 0`，它回的錯誤會把看到的權限模式講出來。
+
+有一個 package 靠一個不存在的欄位防守。`clientcreds.Result` 帶著 `AccessToken`、`TokenType`、`Expiry`，而那個「沒有」擋掉的事故，第 2 章走過一遍了。結構上有意思的是這個保證不花任何 runtime：沒有程式碼在跑，沒有東西可以被設錯，唯一失去它的方式是有人把欄位加回去。所以有一支測試用 reflection 走過整個 struct，只要冒出一個就判失敗。
+
+真實世界的設定是 `internal/provider` 唯一的工作。三個常數釘住 Google 的 issuer、authorization endpoint 和 token endpoint；client id 和 secret 只從 `GOOGLE_OAUTH_CLIENT_ID` 和 `GOOGLE_OAUTH_CLIENT_SECRET` 讀，別的地方一概不讀；兩個少一個，函式就回錯誤，不會交出一個半配好的 `Flow` 去發一次沒有認證的請求。
+
+最後是 `internal/redirect`，二十六行的精確比對 allowlist，拿六個差一點點的變體測過，而 repo 裡沒有任何非測試檔 import 它。這代表什麼，§4 會說。
+
+### `internal/mockidp`，線的另一端
+
+它扮演 Authorization Server，存在的理由是讓 `go run ./cmd/oauthclient` 和 `go test ./...` 在一台沒有帳號、沒有憑證、也沒有網路的機器上都跑得起來。
+
+`Handler()` 註冊四條路由：`/.well-known/openid-configuration`、`/jwks`、`/authorize`、`/token`。後面撐著的是每個行程現鑄的一把 2048 bit RSA 金鑰、用 `go-jose` 簽出來的真 JWT、token endpoint 上拿 `/authorize` 當時記下的 challenge 做的 PKCE 強制執行，還有每次使用都輪替的 refresh token。把 JWKS 公開出來，是讓其餘部分站得住的那一步。跑在這台 provider 前面的 verifier，跟會跑在 Google 前面的是同一份 `coreos/go-oidc` 程式碼，一樣透過 HTTP 抓金鑰，一樣去驗一個它從沒見過的簽章。
+
+依賴照 import 實際的樣子畫出來，整張圖長這樣：
 
 ```mermaid
 flowchart TD
-  cmd["cmd/oauthclient<br/>進入點 · 組裝 · demo"]
+  cmd["cmd/oauthclient<br/>進入點 · 接線 · demo"]
 
-  subgraph engine["internal/oauth — flow engine（指揮）"]
+  subgraph engine["internal/oauth：flow 引擎"]
     oauth["Start / Finish / Refresh"]
   end
 
-  subgraph handwritten["手寫的防線"]
-    state["internal/state<br/>隨機值 + constant-time 比對"]
-    pkce["internal/pkce<br/>只支援 S256 的 pair"]
+  subgraph handwritten["這個 repo 自己寫的"]
+    state["internal/state<br/>隨機值 + 常數時間比對"]
+    pkce["internal/pkce<br/>只給 S256 的 pair"]
     oidcverify["internal/oidcverify<br/>nonce + callback iss"]
-    tokenstore["internal/tokenstore<br/>0600 atomic 檔案"]
-    redirect["internal/redirect<br/>exact-match allowlist"]
+    tokenstore["internal/tokenstore<br/>0600 原子性檔案"]
+    redirect["internal/redirect<br/>精確比對 allowlist"]
   end
 
   subgraph delegated["委派給有人維護的函式庫"]
     gooidc["coreos/go-oidc<br/>JWT 簽章 · aud · iss · exp · JWKS"]
-    xoauth["golang.org/x/oauth2<br/>code 交換 · PKCE 編碼 · refresh"]
+    xoauth["golang.org/x/oauth2<br/>code 兌換 · PKCE 編碼 · refresh"]
   end
 
-  clientcreds["internal/clientcreds<br/>M2M grant — 沒有 id_token"]
-  provider["internal/provider<br/>真實 provider 設定 · 環境變數憑證"]
-  mockidp["internal/mockidp<br/>demo + hermetic 測試用 provider"]
+  clientcreds["internal/clientcreds<br/>M2M grant，沒有 id_token"]
+  provider["internal/provider<br/>真 provider 設定 · 環境變數憑證"]
+  mockidp["internal/mockidp<br/>demo + hermetic 測試用的 provider"]
 
   cmd --> oauth
   cmd --> clientcreds
   cmd --> tokenstore
   cmd -->|建立 verifier| gooidc
-  cmd -. 僅 demo / 測試用 .-> mockidp
+  cmd -. 僅 demo / 測試 .-> mockidp
   provider -->|建立 Flow| oauth
 
   oauth --> state
@@ -146,56 +138,122 @@ flowchart TD
   oidcverify --> state
   clientcreds --> xoauth
 
-  redirect -. 尚未接進 §4 .-> oauth
+  redirect -. 尚未接上，見 §4 .-> oauth
 ```
 
-從 `redirect` 拉到 engine 那條虛線,畫得很誠實:allowlist 確實存在也有測試,但 engine 目前還沒呼叫它(§4)。
+底下那條虛線是故意畫成虛的。這張圖上其他每一條邊，都是一句你 grep 得到的 import。
 
 ---
 
-## 3. 設計決策
+## 2. 哪些自己寫，哪些借來
 
-有兩個決策形塑了整個系統的行為,兩者都值得明講,因為它們在真實的程式碼庫裡很容易被弄錯。
+`id_token` 的簽章檢查是一次函式庫呼叫。站在它旁邊的那兩個比對，是自成一個 package 的三十九行手寫程式碼。畫這條線的規則短到背得起來：
 
-### Mock provider 讓測試保持 hermetic(自我封閉、不依賴外部)
+> 把密碼學，還有那些標準化、不看上下文的 claim 檢查，交出去。只有需要一個「你自己的 client 生出來、別人手上沒有」的值的比對，才自己寫。
 
-`internal/mockidp` 的存在,是為了讓**自動化測試套件永遠不碰網路。** 一個依賴 `accounts.google.com` 的測試,又慢又容易 flaky(不穩定)、CI 裡還得放憑證、而且只要別人的服務出點狀況就會壞掉 —— 更糟的是,一次綠燈的測試結果,反映的其實是 Google 的服務可用性,而不是你自己程式碼的狀況。
+### 為什麼簽章檢查不寫在這裡
 
-聰明的地方在於,這個 mock 不是回傳罐頭字串的 stub。它是一個*真正*會簽章的 provider:它產生一把 RSA 金鑰、簽發貨真價實的 JWT、並提供一個 JWKS 端點。這代表 end-to-end 測試驅動的是**真正的** `coreos/go-oidc` verifier —— 跟對 Google 跑的一模一樣的程式碼 —— 走過完全相同的簽章與 claim 驗證路徑。對抗性測試接著可以用 mock 公開出來的 `SignIDToken` 去*偽造* token(錯誤的 audience、重放的 nonce、錯誤的 issuer),再斷言 client 會全部拒絕。你因此得到了對著真實 provider 測試的保真度,卻沒有它的脆弱性。唯一沒被自動測試到的,是真正的 Google 端點本身 —— 這是刻意的,§4 有誠實的說明。
+驗一個簽章聽起來是一件事。第 2 章數過，在它裡面引進漏洞的方式有五種：JWKS 快取、金鑰輪替、演算法 allowlist、`kid` 挑選，還有常數時間比對。演算法處理錯了，失敗的通報方式是一次成功的登入，而那是一個安全檢查所能產出的最糟糕的錯誤報告。
 
-### 全面 fail-closed(失敗時關閉,而不是放行)
+於是 `Flow.Finish` 呼叫 `verifier.Verify(ctx, rawID)`，出來什麼錯誤就原樣回什麼。簽章、`aud`、`iss`、`exp` 全部落在同一個分支裡。
 
-當某個必要的東西缺失或看起來不對勁時,程式碼會**大聲失敗,而不是在一個降級、不安全的狀態下苟延殘喘。** 幾個具體的例子:
+借東西有價，而這個 repo 裡看得到其中三筆。這個依賴替你的工具鏈訂了一個下限：`go.mod` 寫著 `go 1.25.0`、README 的需求欄列出 Go 1.25+，原因都是 `coreos/go-oidc/v3`。啟動時要先花一趟網路來回，還沒有任何使用者出現就得花，因為 `oidc.NewProvider(ctx, base)` 會去抓 discovery document。第三筆是你連它決定不做的事也一起繼承下來，而下一節那些檢查，當初就是這樣長出來的。
 
-- **憑證缺失。** 如果 `GOOGLE_OAUTH_CLIENT_ID` 或 `GOOGLE_OAUTH_CLIENT_SECRET` 沒設定,`provider.Google` 會回傳錯誤,而不是組出一個半設定好的 flow,去嘗試一個未經認證的 request。
-- **Request 綁定的值缺失。** `oidcverify.CheckNonce` 和 `CheckIssuer` 直接拒絕*空值*:缺少 `nonce` 或 `iss`,代表這道保護根本不存在,這是一種失敗,而不是放行。
-- **不安全的 token 檔案。** `tokenstore.Load` 拒絕讀取任何權限比 `0600` 寬鬆的 token 檔,而不是讀了一個全世界都能讀的祕密,然後自求多福。
-- **任何驗證失敗都會讓 flow 停下來。** 錯誤的簽章、錯誤的 audience、過期的 token、不吻合的 state、或失效的 refresh token,每一種都會讓 flow engine 回傳一個錯誤 —— 沒有「先這樣繼續」的路徑。
+### 為什麼 `nonce` 檢查寫在這裡
 
-對安全性程式碼來說,fail-closed 是正確的預設值:「使用者看到一個錯誤、然後重試」這種失敗模式,遠比「使用者被靜默地登入成別人」要好得多。
+要判斷這份 token 是真的，函式庫該有的東西都有。它不可能有的，是那個讓這份 token 屬於你的值：你的 client 為這一次登入、在瀏覽器離開之前生出來的 `nonce`。那個值從來沒離開過你的行程，所以沒有函式庫比對得了它，`oidc.IDToken` 把那個 claim 當成一個欄位交給你，讓你自己檢查。
+
+同樣的形狀還有三次。callback 的 `iss` 比對，需要知道你當初打算跟哪一台 Authorization Server 講話，而那是一件關於你的設定、跟別人無關的事實。`state` 需要一個你在重導向之前生出來並存起來的值。至於 token 寫到磁碟的哪裡，這個問題沒有哪個 OAuth 函式庫有立場回答。
+
+PKCE 的切法不一樣，而這一刀最能說明那條界線在哪。編碼交給 `x/oauth2`，S256 的雜湊也算它的，而它同樣樂意替你編出 `plain`。手寫的部分是「不提供 `plain`」這個決定。整件事的成果，是一個只 export 一個建構函式的 package，也是一個 client 面對「只有 Authorization Server 才擋得住的降級」時做得到的全部。函式庫給你機制；你的 client 能被說服切到它哪些設定上，由你自己管。
+
+### 這樣切的代價
+
+手寫的檢查刪得掉，而且刪掉不出聲，這正好是它們一開始成為 footgun 的那個性質。把 `oidcverify.CheckNonce` 從 `Finish` 拿掉，demo 照跑，真正要緊的那些測試會紅，只因為有人特地為這件事寫了它們，而編譯器一句話都不會說。這是擁有一項檢查要付的帳單，第 2 章那些對抗性測試就是付錢的方式。
+
+這一刀還把「這次登入為什麼失敗」的答案拆散到兩個 codebase 裡。一次拒絕可能來自 `internal/oidcverify` 裡一行你十秒鐘讀得完的程式碼，也可能來自某個依賴裡的 JWKS 快取深處，而錯誤訊息是你唯一的線索。升級那個依賴，行為可能因此改變，而改動的那段程式碼這個 repo 裡沒有人寫過。拿它跟一個寫完之後再也沒人看過的手刻 JWT verifier 比，它仍然是比較好的那筆交易，也仍然是一筆交易。
+
+照 `Finish` 實際執行的順序攤開來，那條界線長這樣：
+
+```mermaid
+flowchart TB
+  subgraph here["這個 repo 自己做"]
+    direction TB
+    h1["Start：state.NewRandomString ×2<br/>state 和 nonce，各 32 bytes"]
+    h2["Start：pkce.New<br/>S256 pair，沒有 plain 可選"]
+    h3["Finish 第 1 步：callback 帶著 error 嗎？"]
+    h4["Finish 第 2 步：state.ConstantTimeEqual"]
+    h5["Finish 第 3 步：oidcverify.CheckIssuer<br/>callback 的 iss，RFC 9207"]
+    h6["Finish 第 5 步：id_token 在嗎？"]
+    h7["Finish 第 7 步：oidcverify.CheckNonce"]
+  end
+
+  subgraph lib["委派給函式庫"]
+    direction TB
+    l1["x/oauth2 AuthCodeURL<br/>配上 go-oidc 的 oidc.Nonce 選項"]
+    l2["Finish 第 4 步：x/oauth2 Exchange<br/>code + PKCE verifier"]
+    l3["Finish 第 6 步：go-oidc verifier.Verify<br/>JWKS · 簽章 · aud · iss · exp"]
+  end
+
+  h1 --> h2 --> l1
+  l1 --> h3 --> h4 --> h5 --> l2
+  l2 --> h6 --> l3 --> h7
+  h7 --> done["Result.Subject = idt.Subject"]
+```
+
+一次登入跨越那條界線六次，順序由 client 自己握著。
 
 ---
 
-## 4. 路線圖與誠實的限制
+## 3. 設計決策，以及它們的代價
 
-這一節刻意寫得很直白。這個專案的整個前提,就是把 footgun *弄成看得見*,所以要是假裝一個只做了一半的防線是完整的,就違背了初衷了。有三件事,**不是**你第一眼可能會以為的那樣:
+### mock provider 讓每一支測試都不碰網路
 
-- **Redirect allowlist 尚未接進 flow engine。**
-  `internal/redirect` 實作了一個 exact-match allowlist,而且有單元測試,但 `internal/oauth` **並沒有**呼叫它。目前 demo 用的是固定的 loopback redirect,實際的強制執行則依賴*provider 端*登記過的 redirect_uri 比對。把 allowlist 接進 engine,是一個已知、已被追蹤的限制 —— `flow.go` 裡的程式碼註解明講了這件事,§2 圖裡那條虛線也反映了這一點。看 README 防線表格裡「open redirect」那一列時,請把這個但書放在心上。
+`internal/mockidp` 存在，是為了讓整套測試永遠不去碰一個別人在營運的服務。把測試指向 `accounts.google.com`，你買到四個問題：跑一趟從幾毫秒變成幾秒、憑證得住在 CI 裡、某天一個你管不到的 provider 過得不順你就跟著壞，還有一次綠燈同時在回報 Google 的可用性和你自己的正確性，而你分不出哪個是哪個。
 
-- **Token-at-rest 是一個 `0600` 檔案,不是作業系統的 keychain。** `internal/tokenstore` 已經把檔案這部分做得很仔細 —— 原子寫入、明確 `0600`、拒絕讀取權限較寬鬆的檔案 —— 但一個 `0600` 檔案終究還是磁碟上的一份明文祕密。正式環境的程式碼應該用作業系統的 keychain(macOS Keychain、Windows Credential Manager、Linux Secret Service)。Keychain 後端是**規劃中**的項目;目前這個 store 是為了一個自我封閉、跨平台的 demo 所做的刻意、有文件記錄的取捨,而且套件自己的 doc comment 也正是這麼寫的。
+換成一個回傳罐頭字串的 stub，這四個問題一個都沒被真正解決，因為被測的程式碼會變成那個 stub 對 `coreos/go-oidc` 的想像，而不是那個函式庫本身。真的去簽，買到的才是保真度。`TestEndToEnd_happyPath` 驅動一次真的 authorization request 和一次真的 code 兌換，結尾那道檢查透過 HTTP 從 mock 的 JWKS 拉一把金鑰下來。接著 `TestAttack_wrongAudienceRejected` 用 provider export 出來的 `SignIDToken` 鑄一份簽章正確、收件人寫著 `"a-different-client"` 的 token，然後看 verifier 把它丟出去。
 
-- **對接真實 Google 的整合,是一條有文件記錄的手動路徑,而不是自動化測試。** `internal/provider` 確實把 Google 接上了,README 也一步步帶你跑起來,但自動化測試套件**從不連線到 Google** —— 這正是讓測試保持 hermetic 的原因(§3)。真實 provider 的路徑目前是手動驗證的。一個用環境變數旗標開關、opt-in 的整合測試,是可能的後續項目,但今天還沒有在 CI 裡跑。
+在你相信這裡的一次綠燈之前，這份保真度有三個限制該先知道。
 
-以上這些都不會削弱這個專案*確實*展示出來的東西;它們是一個 MVP 誠實的邊界 —— 這個 MVP 的優先順序,是把核心的 request 綁定與驗證相關的 footgun 做得具體、可測試。準確知道「做完的部分停在哪裡」,本身就是讀懂安全性程式碼的一部分。
+mock 檢查 PKCE 的方式是呼叫 `pkce.ChallengeFromVerifier`，跟 client 用的是同一支函式，所以兩邊不可能在推導上意見不合。把它錨到「一台真 provider 會算出什麼」的，是 `TestChallengeMatchesRFC7636Vector`：它把那支函式釘在 RFC 7636 附錄 B 的官方向量上，client 自己的行為在這裡不算基準。
+
+它的 `/authorize` 收到什麼 `redirect_uri` 就往那裡導，不拿它跟任何東西比對。Google 會拒絕一個沒在它主控台註冊過的 `redirect_uri`；這台 mock 完全沒有做這個比對，而這一點會影響你怎麼讀 §4 的第一項。
+
+還有，它裡面從頭到尾沒有登入頁面。mock 直接帶著一張 code 導回來，所以 flow 面向使用者的那一半，同意畫面也算在內，沒有任何東西跑過它。
+
+### 每個方向都 fail closed
+
+必要的東西缺席或看起來不對，程式碼就停。`provider.Google` 在環境變數沒設時回錯誤，不會造出一個之後會發出未認證請求的 flow。`oidcverify` 把缺席的 `nonce` 或缺席的 `iss` 都判成失敗，理由是一道沒跑過的保護，算不上一道通過了的保護。`tokenstore.Load` 拒讀一個全世界都讀得到的 token 檔，不會讀完再祈禱。`Finish` 裡任何一項驗證失敗都回錯誤，沒有哪個分支會越過它繼續往下走。
+
+這四行排除掉的，是另一種行為：一個 client 把某人登了進來，而它本來該跑的某項檢查安安靜靜地沒跑。第 2 章整章的長度都花在這一個結局上。
+
+Fail closed 會把帳單寄到整合那天。一家沒有實作 RFC 9207 的 provider 不會在 callback 上送 `iss`，這個 client 就直接停在一個工程師面前，而他得去查為什麼。這筆交易是拿 staging 環境裡一次大聲的失敗，去換掉正式環境裡一個安靜的洞，那個洞沒有人會遇到，直到有人動手攻擊。
 
 ---
 
-## 你現在到了哪裡
+## 4. 做完的工作停在哪裡
 
-你現在有了完整的地圖:`cmd/oauthclient` 負責組裝各個部件;`internal/oauth` 指揮整個 flow;每個 `internal/*` 套件都只負責一個決策,所以能被單獨找到、單獨測試;危險的加密學被刻意委派給 `coreos/go-oidc` 和 `x/oauth2`;只有 client 自己才做得到的 request 綁定檢查是手寫的;mock provider 讓每個測試都保持 hermetic;整套系統 fail-closed;而三個限制被誠實地標示出來,而不是被掩蓋過去。
+第 0 章承諾過，防禦已經寫好但還沒接進實際 flow 的，會被指名，不會被算進去。這個 repo 裡有三樣東西，第一眼讀起來比它實際的樣子強：
 
-從這裡開始,[glossary](./glossary.md) 是查任何名詞的快速索引,而第[一](./01-concepts.md)、[二](./02-footguns.md)章,現在你已經能看到每個概念活在程式碼的哪個角落了,值得重讀一次。
+| 讀起來像 | 實際上 |
+|---|---|
+| client 會強制執行 `redirect_uri` allowlist | `internal/redirect` 寫好了也有 unit test；沒有任何非測試檔 import 它 |
+| token 存得很安全 | 磁碟上一份明文的 `0600` 檔案；作業系統 keychain 還在計畫中 |
+| Google 整合有測試覆蓋 | 整套測試從不連線到 Google；那條路徑靠手動跑 |
+
+**那份 redirect allowlist 沒有接到任何東西上。** `internal/oauth` 不呼叫它，`flow.go` 開頭的 package doc 也是這麼寫的，§1 那張圖裡那條虛線就是為了這件事畫成虛的。demo 用的是固定的 loopback `redirect_uri`，強制執行留給 Authorization Server 自己那份註冊過的 URI 比對。Google 那邊，那道比對是真的。換成隨附的這台 mock provider 就沒有東西可以靠，因為 `mockidp` 收到什麼 `redirect_uri` 就往那裡導，所以跑一次 demo，沒有任何東西在強制檢查重導向的目的地。README 防禦表裡「open redirect」那一列，請讀成一個隨時可以採用的元件，別讀成一道現在站在那裡的守衛。
+
+**token at rest 是一個檔案，而一個檔案就是一份明文祕密。** `internal/tokenstore` 把檔案這一段處理得很仔細，而仔細處理檔案有一個天花板，再仔細也抬不高。任何用你的身分在跑的東西都讀得到一個 `0600` 檔案。一個備份代理，還有一個會把工作目錄一起附上的 crash reporter，兩個都碰得到它，都不需要提權。
+
+正式環境該用作業系統的 keychain，macOS Keychain 或 Windows Credential Manager 或 Linux Secret Service，這個 package 自己的 doc comment 就把那個寫成更強的答案。keychain 後端還在計畫中。今天出貨的，是為了一個「在三種作業系統上什麼都不裝就跑得一模一樣」的 demo 所做的、有記錄在案的取捨。
+
+**從來沒有任何自動化的東西跟 Google 講過話。** `internal/provider` 確實把 endpoint 都接好了，README 也帶你一步步跑它，而每次 commit 都會綠的那套測試，不會連線到任何外部 provider，§3 花了一整頁辯護的就是這件事。真 provider 那條路徑靠手動跑，不然就是沒跑。一支用環境變數開關、opt-in 的整合測試可以補上這個缺口；還沒有人寫。而把一套 hermetic 測試當成「關於一台線上 provider」的證據，往哪個方向推論都會錯。
+
+三樣都是一個 MVP 的邊緣，這個 MVP 把力氣花在把請求綁定和驗證那幾個 footgun 做得具體、做得可測。一份安全性程式碼停在哪裡，本來就是讀懂它的一部分。
+
+這幾章裡有哪個名詞你當時滑過去了，詞彙表都有一行的條目，連同它存在要擋的那個攻擊。
+
+**→ [詞彙表](./glossary.md)**
 
 ---
 
