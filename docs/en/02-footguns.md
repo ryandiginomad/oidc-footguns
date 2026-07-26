@@ -2,410 +2,293 @@
 prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
 **English** · [繁體中文](../zh-Hant/02-footguns.md) · [简体中文](../zh-Hans/02-footguns.md)
 
-# Chapter 2 — The footguns, and how they're defended
+# Chapter 2: The footguns, and how they are defended
 
-Chapter 1 built the mental model: OAuth grants *access*, OIDC proves *identity*,
-and the Authorization Code + PKCE flow is how a Client obtains tokens safely. This
-chapter is the payoff. It takes each specific way a naive OAuth/OIDC client gets
-compromised — the *footguns* — and shows the mistake, the attack it enables, the
-defence this repo ships, and the test that proves the defence actually works.
+Nine of them follow. Each is a place where code that compiles, runs, and survives review is already broken.
 
-Every subsection below follows the **same four-beat format**, so you can read them
-in any order:
-
-1. **What the footgun is** — the mistake, stated plainly.
-2. **Why the naive version breaks** — a concrete attack scenario, not hand-waving.
-3. **How the correct version defends** — what this repo does instead, with the
-   real code path.
-4. **How a test proves it** — the adversarial or unit test that would fail if the
-   defence regressed, with a link to the file and function.
-
-A note on honesty before we start. This project draws a hard line between "the
-library does it" and "we do it by hand." Signature and standard-claim checks are
-delegated to the maintained `coreos/go-oidc` library — hand-rolling JWT crypto is
-*itself* a footgun (footgun 5). The hand-written defences are the request-binding
-checks the library leaves to the caller. And where a defence is built but **not yet
-wired into the live flow**, this chapter says so out loud (footgun 7). Roadmap is
-never presented as done.
-
-The adversarial tests referenced throughout live in
-`internal/oauth/attack_test.go` and `internal/oauth/refresh_attack_test.go`; the
-per-defence unit tests live next to each package.
+Every one is answered here by a test that fires the attack at the shipped code and demands a refusal. The adversarial tests live in three files. `internal/oauth/attack_test.go` holds seven, all aimed at the flow engine; `internal/oauth/refresh_attack_test.go` and `internal/clientcreds/attack_test.go` hold the rest. Unit tests sit beside the package they cover, and `go test ./...` runs everything against the mock provider in `internal/mockidp`, which signs its tokens with a real RSA key. When a test below says a forgery was rejected, a live signature check over a live JWKS did the rejecting.
 
 ---
 
-## Footgun 1 — CSRF on the callback
+## Footgun 1: CSRF on the callback
 
-**What the footgun is.** Your Client's callback URL (`/callback`) accepts any
-authorization code that arrives, with no way to tell whether *this browser* is the
-one that actually started the flow. The callback is a plain GET request; anyone can
-craft a link to it.
+Open the callback handler you would write on the first try.
 
-**Why the naive version breaks.** This is *login CSRF* (also called account
-fixation). The attacker starts a real OAuth flow using **their own** account, gets
-as far as receiving a valid authorization code, but does not redeem it. Instead
-they trick your already-logged-in browser into visiting your Client's callback URL
-carrying the *attacker's* code (an image tag, a link, a redirect). Your Client sees
-a well-formed callback, exchanges the code, and silently binds *your* session to
-the *attacker's* account. From then on, everything you save — payment methods,
-uploaded files, notes — flows into an account the attacker controls and can log
-into later. You never notice: the login "worked."
+```go
+func callback(w http.ResponseWriter, r *http.Request) {
+	code := r.URL.Query().Get("code")
+	tok, err := conf.Exchange(r.Context(), code)
+	if err != nil {
+		http.Error(w, "exchange failed", http.StatusBadRequest)
+		return
+	}
+	startSession(w, tok)
+}
+```
 
-**How the correct version defends.** Before the redirect, the Client generates an
-unguessable `state` value and remembers it. The Authorization Server echoes `state`
-back on the callback. The Client accepts the callback only if the returned `state`
-matches what it stored — and it compares in *constant time* so the comparison can't
-be probed with timing. Because the attacker cannot guess the `state` tied to your
-browser's flow, their forged callback carries the wrong `state` and is rejected.
+Chapter 0 walked an attacker through that handler with a code from his own account, so pick it up one step later. You are logged into his account now, which is the detail that makes this one hard to hold in your head. Nothing was taken from you. Everything you produce from this moment forward is being filed into a place he can sign into whenever he likes, and the login that got you there worked perfectly.
 
-- Generation: `internal/state` → `NewRandomString()` produces 256 bits of entropy
-  (32 random bytes from `crypto/rand`, base64url-encoded to 43 chars).
-- Comparison: `internal/state` → `ConstantTimeEqual()` wraps
-  `crypto/subtle.ConstantTimeCompare`.
-- Enforcement: `internal/oauth` → `Flow.Finish()` rejects with
-  `state mismatch: possible CSRF` before doing anything else with the code
-  (`flow.go`, the `ConstantTimeEqual(req.State, cb.State)` guard).
+Look at what the handler is missing and where the missing thing was supposed to come from. `conf.AuthCodeURL(state)` in `golang.org/x/oauth2` takes a `state` argument, so plenty of clients do generate one and do send it. The library attaches it to the redirect and then forgets it exists. `Exchange` has no `state` parameter, no variant that takes one, and no way to know a callback ever happened. Whatever you generated, comparing it is a line you write yourself or a line that is simply absent.
 
-**How a test proves it.** `TestAttack_stateMismatchRejected`
-(`internal/oauth/attack_test.go`) drives a genuine authorization request, then
-overwrites the returned `state` with `"tampered-state"` — exactly what a forged
-callback looks like — and asserts `Finish` returns an error. At the unit level,
-`TestConstantTimeEqual` (`internal/state/state_test.go`) pins the comparator's
-behaviour, including that different-length inputs are unequal.
+`internal/oauth` writes it. `Flow.Start` draws the value from `state.NewRandomString`: 32 bytes out of `crypto/rand`, encoded to 43 base64url characters. `Flow.Finish` then runs `state.ConstantTimeEqual(req.State, cb.State)` as its second act, after surfacing an authorization error and before anything else. `CheckIssuer` has not run. `Exchange` has not run. A forged callback dies holding an unredeemed code, and the failure reads `state mismatch: possible CSRF`.
+
+The comparison wraps `crypto/subtle.ConstantTimeCompare` so a wrong guess costs the same time no matter how many leading bytes matched. Its doc comment declines to overclaim: lengths that differ short-circuit, so the length leaks even though the content does not.
+
+`TestAttack_stateMismatchRejected` (`internal/oauth/attack_test.go:37`) drives a real `/authorize`, takes the callback that comes back, overwrites `cb.State` with `"tampered-state"`, and demands an error from `Finish`. Underneath it, `TestConstantTimeEqual` (`internal/state/state_test.go:25`) pins the comparator, including the case where one input is a prefix of the other.
 
 ---
 
-## Footgun 2 — id_token replay
+## Footgun 2: id_token replay
 
-**What the footgun is.** You verify that an `id_token` is genuinely signed by the
-Authorization Server and then treat it as a fresh login. But a signature only
-proves the token *was issued by the AS at some point* — not that it belongs to *the
-login attempt happening right now*.
+A signature is a claim about the past. It says the Authorization Server minted this payload and that nobody has edited a byte since, and it will keep saying that, truthfully, for as long as the token has left to live.
 
-**Why the naive version breaks.** A signed `id_token` is a self-contained,
-portable proof of identity. If an attacker captures a valid one — from a server
-log, a shared device, a leaked back-up, a compromised proxy — they can present that
-same correctly-signed token to your Client in a *brand-new* login attempt. Every
-signature check passes, because the token really is genuine; it is simply being
-*re-played*. Without a per-request binding, your Client cannot distinguish "the
-user just authenticated" from "someone re-submitted last week's token."
+Here is the code that treats it as a claim about the present:
 
-**How the correct version defends.** The Client generates a fresh, unguessable
-`nonce` per request and sends it at `/authorize`. The AS embeds it as a claim
-inside the `id_token`. **After** the library has verified the token is genuine, the
-Client checks that the `nonce` claim equals the value it generated for *this* flow.
-A replayed token carries an old `nonce` that won't match, so it is rejected. The
-check is deliberately caller-side: the JWT library confirms the token is authentic,
-but binding it to *your* request is left to you — precisely the gap this project
-exists to close. Empty nonces are treated as a failure, not a pass, so replay
-protection can't be silently skipped.
+```go
+idt, err := verifier.Verify(ctx, rawIDToken)
+if err != nil {
+	return err
+}
+return startSession(idt.Subject) // verified, therefore logged in
+```
 
-- Check: `internal/oidcverify` → `CheckNonce(want, gotFromToken)` — rejects on
-  empty *or* mismatched values, using the constant-time comparator.
-- Ordering: `internal/oauth` → `Flow.Finish()` calls `verifier.Verify(...)`
-  first, *then* `CheckNonce(req.Nonce, idt.Nonce)` — nonce is checked only on an
-  already-verified token.
+Two lines of verification and a session. That shape runs through the OIDC examples you will find online, and one line is missing from it.
 
-**How a test proves it.** `TestAttack_replayedNonceRejected`
-(`internal/oauth/attack_test.go`) completes a real authorization step, then swaps
-the flow's remembered nonce for `"a-different-nonce-than-the-token-carries"` —
-simulating an `id_token` bound to a *different* request than the callback received
-— and asserts `Finish` rejects it.
+Give an attacker a copy of a valid `id_token`. Access logs that recorded a request body, a `.har` file a support engineer attached to a ticket, a crash dump, a browser extension with more reach than anyone audited. He submits it to your client as a fresh login. The signature verifies, because the server really did sign it. `iss` matches the issuer you trust. `aud` names your `client_id`, because the token was minted for you in the first place. If he moves inside the hour, `exp` is still open. Every check you perform returns success and the token is a replay.
+
+Where can he submit it? Any surface that accepts an `id_token` your own back channel did not fetch. A mobile client posting one to your backend to open a session, a hybrid flow returning `id_token` through the browser, an SSO bridge taking tokens from a partner. Authorization code on its own narrows the exposure, since the token arrives over a channel the attacker cannot write to, and it does not remove the obligation: send a `nonce` and you must check it.
+
+`Flow.Start` generates that nonce from the same 256-bit source as `state` and threads it through `oidc.Nonce`. `Flow.Finish` calls `oidcverify.CheckNonce(req.Nonce, idt.Nonce)` after `verifier.Verify` has returned and never before, because until the signature is confirmed the claim is a string an attacker chose. `CheckNonce` refuses an empty value on either side with `nonce missing: cannot confirm replay protection`. Absence is a failure, not an agreement.
+
+`TestAttack_replayedNonceRejected` (`internal/oauth/attack_test.go:84`) runs the flow up to the callback and then sets `req.Nonce` to `"a-different-nonce-than-the-token-carries"`, standing in for a token bound to some other request. The token in that test is genuine, freshly minted, correctly signed, and correctly addressed. Wrong binding alone stops the flow. `TestCheckNonce` (`internal/oidcverify/oidcverify_test.go:5`) covers the empty-value half.
 
 ---
 
-## Footgun 3 — PKCE downgrade
+## Footgun 3: PKCE downgrade
 
-**What the footgun is.** PKCE (Proof Key for Code Exchange) ties the code exchange
-to a secret only the original Client knows. RFC 7636 defines *two* methods: `S256`,
-where the Client sends `BASE64URL(SHA256(verifier))`, and `plain`, where the
-challenge simply *equals* the verifier with no hashing. A client that offers or
-accepts `plain` — even as a "fallback" — has a downgrade footgun.
+RFC 7636 specifies two ways to compute the PKCE challenge, and one of them is not a challenge at all. `S256` sends `BASE64URL(SHA256(verifier))`. `plain` sends the verifier, unhashed, under a different field name. It was written in for devices that could not compute SHA-256 in 2015.
 
-**Why the naive version breaks.** The whole point of PKCE is that an attacker who
-intercepts the front-channel `code_challenge` still can't complete the exchange,
-because they'd need the un-hashed `code_verifier`, which never travels the front
-channel. With `plain`, the challenge *is* the verifier — so an attacker who
-intercepts the challenge learns the verifier directly and can redeem a stolen
-authorization code themselves. Offering `plain` alongside `S256` is enough to be
-dangerous: a man-in-the-middle can strip the request down to `plain` and defeat the
-protection.
+The code that reintroduces it is rarely reckless. It is usually a compatibility shim:
 
-**How the correct version defends.** The `internal/pkce` package produces
-**S256-only** pairs and exposes *no `plain` option at all* — the downgrade isn't a
-setting that's turned off, it's simply not reachable in the API. The package
-delegates the hashing to the official `golang.org/x/oauth2` helpers
-(`GenerateVerifier`, `S256ChallengeFromVerifier`), and `Pair.Method` is always the
-string `"S256"`. The flow engine wires this in via `oauth2.S256ChallengeOption`
-at `/authorize` and `oauth2.VerifierOption` at the token exchange
-(`internal/oauth`, `Flow.Start` / `Flow.Finish`).
+```go
+// keep the 2019 mobile builds working
+method := "S256"
+if !clientSupportsS256(userAgent) {
+	method = "plain"
+}
+u := authURL(clientID, redirectURI, challengeFor(verifier, method), method)
+```
 
-**How a test proves it.** Three tests in `internal/pkce/pkce_test.go` lock this
-down: `TestNewPair_challengeIsS256OfVerifier` asserts the method is `"S256"` and —
-critically — that the challenge is **not equal** to the verifier (which is exactly
-what `plain` would produce); `TestChallengeMatchesRFC7636Vector` pins the output to
-the official RFC 7636 Appendix B test vector, so any accidental change to the
-hashing is caught; and at the flow level,
-`TestAttack_wrongPKCEVerifierRejected` (`internal/oauth/attack_test.go`) confirms
-the token endpoint rejects an exchange whose verifier doesn't match the challenge
-sent earlier.
+An attacker does not have to wait for that branch to fire. He picks the method himself, provided he can rewrite the authorization request on its way out, and the front channel offers several places to stand: an app on the device that registered your custom URL scheme, an in-app browser somebody else compiled, a proxy the user was told to install by their IT department.
+
+So he rewrites two fields. `code_challenge_method` becomes `plain`, and `code_challenge` becomes a value he picked, call it `X`. The user then logs in for real, at the real provider, and approves. The server stores `X` against the code it is about to issue, because the challenge that arrived is the one it keeps. The code comes back through the same channel he is already reading, so he takes it.
+
+Now he posts the code, your public `client_id`, and `code_verifier=X` to the token endpoint. Under `plain` the server compares the verifier it received against the challenge it stored, finds `X` equal to `X`, and hands over the tokens. Your app redeems the same code a moment later and is told it is spent. To the user that reads as a login that failed for no reason at all.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Y as Your app
+  participant M as Attacker<br/>(on the front channel)
+  participant AS as Authorization Server
+
+  Y->>M: /authorize (method=S256,<br/>code_challenge=S256(v))
+  Note over M: rewrites both fields:<br/>method=plain, code_challenge=X
+  M->>AS: /authorize (method=plain, code_challenge=X)
+  AS-->>M: redirect back with code
+  Note over M: keeps the code.<br/>He chose X, so he has the verifier.
+  M->>AS: POST /token (code, client_id,<br/>code_verifier=X)
+  Note over AS: plain: verifier == stored challenge?<br/>X == X. Yes.
+  AS-->>M: access_token + id_token
+  Y->>AS: POST /token (code, code_verifier=v)
+  AS-->>Y: rejected: that code is spent
+```
+
+`internal/pkce` answers the parts of that it can reach. `New()` returns a `Pair` whose `Method` is the literal `"S256"`, and no argument, option, or second constructor anywhere in the package produces anything else. The hashing goes to `oauth2.GenerateVerifier` and `oauth2.S256ChallengeFromVerifier`. `Flow.Start` attaches the challenge with `oauth2.S256ChallengeOption(p.Verifier)` and `Flow.Finish` returns the raw verifier with `oauth2.VerifierOption(req.Verifier)`.
+
+Be clear about what that buys, because the diagram above still works against an S256-only client. The enforcement lives at the Authorization Server, which trusts whatever method the request named, and the security best-current-practice for OAuth now tells servers to require S256 for exactly this reason. Deleting `plain` from your side removes two things you control: the branch that hands an attacker the downgrade without him lifting a finger, and the configuration flag somebody flips at three in the morning to make a broken client work again.
+
+`TestNewPair_challengeIsS256OfVerifier` (`internal/pkce/pkce_test.go:8`) checks the method string and then checks the thing that actually distinguishes the two methods, asserting the challenge is not equal to the verifier. `TestChallengeMatchesRFC7636Vector` (`internal/pkce/pkce_test.go:38`) pins the derivation to the official vector in Appendix B, so a hash that is present but quietly wrong gets caught too. At the flow level, `TestAttack_wrongPKCEVerifierRejected` (`internal/oauth/attack_test.go:117`) lets the flow reach a legitimate callback, swaps `req.Verifier` for a string that does not match the challenge already sent, and asserts the exchange fails.
 
 ---
 
-## Footgun 4 — Mix-up attack
+## Footgun 4: the mix-up attack
 
-**What the footgun is.** When a Client talks to **more than one** Authorization
-Server (say, "Sign in with Google" *and* "Sign in with an enterprise IdP"), it must
-know *which* AS a given callback came from. If it just assumes, an attacker who
-controls or influences one AS can cross the wires between them.
+Every footgun so far lands on a client that talks to a single Authorization Server. This one needs two, and the second is easier to obtain than it sounds.
 
-**Why the naive version breaks.** This is the classic *mix-up attack*, and it
-needs a diagram. The victim intends to log in via the honest AS (**AS-A**), but the
-attacker operates a second server (**AS-Evil**) the Client also trusts. The
-attacker maneuvers the victim so the authorization *request* goes to AS-A while the
-Client is tricked into thinking the response came from AS-Evil — so it sends the
-code (or the credentials for the exchange) to the *wrong* token endpoint. If the
-Client redeems an AS-A code at AS-Evil's endpoint, the attacker harvests it; if it
-redeems an attacker-supplied code at AS-A believing it's AS-Evil, the wires are
-crossed the other way. Either way, the confusion about "which AS am I even talking
-to?" is the vulnerability.
+Your login page offers "Sign in with Google" and "Sign in with your company IdP", where the second option is self-service: enterprise customers register their own issuer, their own endpoints, their own metadata URL. An attacker signs up as a customer. He is now one of the issuers your client trusts, without compromising anything, and that is the entire prerequisite.
+
+Watch the wires cross.
+
+He gets a victim to start a login against his tenant, which takes a link. Your client does everything right. It generates `state`, a `nonce`, and a PKCE pair, records that this flow belongs to his issuer, and redirects the browser to his `/authorize`. He controls that endpoint, so instead of showing a login page he answers with a redirect of his own, on to Google's real `/authorize`, carrying your Google `client_id` and your registered `redirect_uri`. The victim has a live Google session and granted consent to your app months ago, so nothing appears on screen. Google issues a code for the victim and sends the browser to your callback.
+
+Your callback now holds a code from Google and has no way to know it. The parameters are `code` and `state`, and `state` matches, as it should, because this is the flow your app started in this browser. Every defence from the first three sections is intact and none of them is about this question. So your client consults the only record it has, which says the flow belongs to his issuer, and POSTs Google's code to his token endpoint.
+
+He redeems it at Google himself and holds the victim's tokens. The client credentials your app sent along with the code are the ones registered with him, so they cost you nothing, unless your client reuses one secret across providers, and that is a shortcut to go and check for while you are in there.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant U as User (browser)
-  participant C as Client (multi-AS)
-  participant A as AS-A (honest)
-  participant E as AS-Evil (attacker)
+  participant C as Your client<br/>(Google + tenant IdPs)
+  participant E as Evil-IdP<br/>(an attacker's tenant)
+  participant G as Google
 
-  Note over C: Client trusts BOTH AS-A and AS-Evil
-  U->>C: Start login (attacker steers toward AS-Evil)
-  C->>U: Redirect to AS-A /authorize
-  U->>A: Authenticate at AS-A
-  A->>U: Redirect back with a valid AS-A code
-  U->>C: Callback — but WHICH AS issued this?
-  Note over C: Naive client assumes AS-Evil →<br/>sends the AS-A code to AS-Evil's token endpoint
-  C->>E: POST /token (AS-A's code)
-  E-->>C: Attacker now holds a valid AS-A code
-  Note over C: RFC 9207 fix: AS-A stamps iss=AS-A on the callback;<br/>Client rejects because iss != the AS it expected
+  U->>C: "Sign in with Evil-IdP"
+  Note over C: records: this flow = Evil-IdP.<br/>state, nonce, PKCE all generated.
+  C->>E: redirect to Evil-IdP /authorize
+  E-->>U: redirect on to Google /authorize<br/>(your client_id, your redirect_uri)
+  U->>G: already signed in, already consented
+  G-->>C: callback: code + state<br/>(state matches. It is the same flow.)
+  Note over C: Whose code is this?<br/>The callback does not say.<br/>The record says Evil-IdP.
+  C->>E: POST /token (Google's code)
+  Note over E: redeems it at Google,<br/>takes the victim's tokens
+  Note over C: RFC 9207: Google stamps iss on the callback.<br/>CheckIssuer compares it to Evil-IdP and stops here.
 ```
 
-**How the correct version defends.** RFC 9207 adds an `iss` (issuer) parameter to
-the authorization *response* (the callback). The Client records which issuer it
-initiated the flow with, and on the callback confirms the returned `iss` matches
-that expected issuer *before* touching the code. A crossed-wire response carries the
-wrong `iss` and is rejected.
+RFC 9207 fills in the blank by having the Authorization Server put `iss` on the authorization response. `oidcverify.CheckIssuer(want, gotFromCallback)` compares it against the issuer the flow began with, in constant time, and refuses in three directions: an expected issuer that was never configured, a callback with no `iss` at all, and a mismatch, which reports `iss mismatch: possible mix-up attack`. `Flow.Finish` calls it immediately after the `state` comparison, so a crossed code never reaches `Exchange`.
 
-- Check: `internal/oidcverify` → `CheckIssuer(want, gotFromCallback)` — rejects if
-  the expected issuer is unset, if the callback omits `iss`, or if they don't match
-  (constant-time), with `iss mismatch: possible mix-up attack`.
-- Enforcement: `internal/oauth` → `Flow.Finish()` calls `CheckIssuer(f.Issuer,
-  cb.Iss)` right after the `state` check and before the code exchange.
+The middle refusal is the interesting one and it has a bill attached. A provider that has not implemented RFC 9207 sends no `iss`, and this client stops dead, so adding one fails loudly during integration. The alternative is a quiet hole in production that nobody meets until somebody attacks it. Treating a missing security parameter as a reason to halt is the habit to copy out of this file.
 
-**How a test proves it.** `TestAttack_issMismatchRejected`
-(`internal/oauth/attack_test.go`) drives a real authorization step, overwrites the
-callback's `iss` with `"https://evil.example"`, and asserts `Finish` rejects it.
+`TestAttack_issMismatchRejected` (`internal/oauth/attack_test.go:46`) walks the flow to a legitimate callback and then sets `cb.Iss` to `"https://evil.example"`, leaving `state` untouched and matching, the exact condition a mix-up produces. `TestCheckIssuer` (`internal/oidcverify/oidcverify_test.go:24`) covers the two missing-value refusals.
 
 ---
 
-## Footgun 5 — id_token forgery
+## Footgun 5: id_token forgery
 
-**What the footgun is.** An `id_token` is only proof of identity if you *verify*
-it — its signature (proving the AS issued it and it wasn't altered), its `aud`
-(proving it was minted for *your* `client_id`), its `iss` (the trusted issuer), and
-its `exp` (not expired). Skipping any of these — or, worse, decoding the JWT and
-trusting the claims without checking the signature — turns the `id_token` into an
-attacker-editable text file.
+He needs a text editor and a base64 encoder. A JWT is three base64url segments joined by dots, the middle one is JSON, and reading it takes no key at all.
 
-**Why the naive version breaks.** JWTs are just base64url JSON with a signature
-appended. If you read `sub` without verifying the signature, an attacker changes
-`sub` to any user and logs in as them. If you verify the signature but skip `aud`,
-an attacker replays an `id_token` minted for a *different* application against
-yours. If you skip `exp`, stale identity claims are honoured forever.
+```go
+parts := strings.Split(rawIDToken, ".")
+payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
+var claims struct{ Sub, Email string }
+json.Unmarshal(payload, &claims)
+return startSession(claims.Sub)
+```
 
-**How the correct version defends — and why it's delegated.** This is the one
-footgun the repo deliberately does **not** hand-roll, because **hand-rolling JWT
-crypto is itself a footgun**: JWKS key rotation, algorithm confusion (`alg: none`,
-RS256-vs-HS256), and constant-time signature checks are exactly where custom code
-introduces new vulnerabilities. So signature, `aud`, `iss`, and `exp` verification
-are delegated to the maintained `coreos/go-oidc` library. The **caller** builds a
-`*oidc.IDTokenVerifier` from the provider (configured with the expected `client_id`
-as audience) and passes it into `Flow.Finish`, which calls `verifier.Verify(ctx, rawID)`
-in `internal/oauth`; any signature/aud/iss/exp failure returns an error and the flow
-fails closed. Building the verifier caller-side (in `cmd/oauthclient` for the real
-flow, and in each test's setup for the adversarial tests) is deliberate — it is what
-lets the tests inject the mock provider's verifier. The
-package doc for `internal/oidcverify` states this split explicitly: the library
-owns the token's own validity, the caller owns request-binding (nonce, callback
-iss).
+Nobody sits down to write that. It arrives by accident: somebody needs the user's email for a log line, reaches for a decode helper because fetching the userinfo endpoint felt heavy, and six weeks later the session is built from the same helper because the claims were already sitting right there. The word `Verify` never appears anywhere in it, so a reviewer has no missing call to spot.
 
-**How a test proves it.** Two adversarial tests in
-`internal/oauth/attack_test.go` exercise the delegated verifier directly:
-`TestAttack_forgedSignatureRejected` mints an `id_token` signed with a *different*
-RSA key that isn't in the provider's JWKS (even reusing the real `kid` header) and
-asserts `verifier.Verify` rejects it; `TestAttack_wrongAudienceRejected` mints a
-*correctly*-signed token for `"a-different-client"` and asserts the audience check
-rejects it. Both are verified against the genuine `coreos/go-oidc` verifier, not a
-stub.
+Three failure modes hide under this heading, and each is harder to catch than the last.
 
----
+Skip the signature entirely and there is barely an attack to narrate. He changes `sub` to your admin's user ID, re-encodes the segment, and is your admin. No key, no timing, no crypto.
 
-## Footgun 6 — Token at rest
+Check the signature but take the algorithm from the header, and you have handed him the choice of how you verify. `alg: none` was an accepted value in shipped libraries: header says none, signature segment is empty, verification returns success. The other version costs him one line. You hold the provider's RSA public key, which is published in the JWKS and therefore not a secret; he sets `alg: HS256` and uses that same public key as the HMAC key. A library that dispatches on the header computes the HMAC with the key you supplied, gets a match, and tells you the token is valid.
 
-**What the footgun is.** Tokens have to be persisted somewhere between runs (an
-access token, a refresh token, an `id_token`). If they land in a file that other
-users on the machine can read, the tokens are compromised even though every
-*protocol* step was correct.
+Check the signature properly and skip `aud`, and you are back at chapter 1's attacker: a token honestly signed by the issuer you trust, minted for his own app, forwarded to yours. That one survives correct cryptography, so no amount of care in your signature handling will touch it. It needs a field of its own.
 
-**Why the naive version breaks.** A refresh token is a long-lived bearer
-credential — whoever holds it can mint fresh access tokens. Writing tokens to a
-world- or group-readable file (`0644`) means any other local user, any backup job,
-any log-shipping agent can lift them. A subtler variant: writing the file
-*non-atomically* can leave a partially-written or briefly world-readable file
-during the write window, or leave a truncated file after a crash.
+```mermaid
+sequenceDiagram
+  autonumber
+  participant M as Attacker
+  participant Y as Your client
+  participant J as Issuer JWKS
 
-**How the correct version defends.** `internal/tokenstore` does three things:
-(1) `Save` writes to a temp file created `0600` in the *same directory*, explicitly
-`Chmod`s it `0600` (guarding against umask quirks), then `os.Rename`s it into
-place — so the write is **atomic** and the result is always `0600` even if the
-target already existed with looser permissions; (2) `Load` **refuses** to read a
-file whose permissions are looser than `0600` (`perm&0o077 != 0`), failing closed
-with an actionable error rather than silently trusting an exposed file. The package
-doc is candid that an OS keychain is the stronger production choice — the `0600`
-file is a deliberate, documented trade-off for a self-contained cross-platform demo
-(this matches the README's roadmap).
+  Note over M: decodes the payload, sets<br/>sub to the admin, re-encodes
+  M->>Y: alg=none, signature segment empty
+  Note over Y: naive: the header says none,<br/>so there is nothing to check
+  Y-->>M: session as the admin
+  M->>Y: alg=HS256, HMAC keyed with the<br/>issuer's published RSA public key
+  Note over Y: naive: the header says HS256,<br/>so verify with the key we hold
+  Y-->>M: session as the admin
+  Note over Y: this repo: verifier built from<br/>oidc.Config{ClientID}. The algorithm<br/>comes from the key, not the header.
+  Y->>J: fetch the key for this kid
+  J-->>Y: RS256 public key
+  Y-->>M: rejected
+```
 
-**How a test proves it.** In `internal/tokenstore/tokenstore_test.go`:
-`TestSave_writes0600` asserts a freshly-saved file is exactly `0600`;
-`TestLoad_refusesInsecurePerms` chmods a file to `0644` and asserts `Load` errors;
-and `TestSave_overwritesPreexistingLoosePermsTo0600` pre-creates a `0644` file and
-asserts `Save` forces it back to `0600` — proving the atomic-rename path fixes an
-already-exposed file rather than inheriting its perms.
+Here the repo's defence is a decision not to write the code at all. JWKS caching, key rotation, algorithm allowlisting, `kid` selection and constant-time signature comparison are five places to introduce a new vulnerability while fixing an old one. `cmd/oauthclient/main.go` builds `provider.Verifier(&oidc.Config{ClientID: clientID})` from `coreos/go-oidc` and hands it to `Flow.Finish`, which calls `verifier.Verify(ctx, rawID)` and returns any error unchanged. Signature, `iss`, `aud`, and `exp` all fail into that one branch, and nothing downstream runs.
+
+Building the verifier in the caller rather than inside the flow engine is a deliberate trade, stated in the doc comment on `Finish`: it gives up a little encapsulation and buys the ability to inject a verifier, without which the two tests below could not exist. The package doc on `internal/oidcverify` draws the matching line. The library owns whether the token is valid; the caller owns whether it belongs to this request. That division is why `oidcverify` contains exactly two functions.
+
+`TestAttack_forgedSignatureRejected` (`internal/oauth/attack_test.go:66`) generates a fresh RSA key and signs an `id_token` carrying the correct issuer, the correct audience, and the live request's real `nonce`, then stamps the provider's genuine `kid` of `mock-key-1` into the header so the verifier looks up a key that exists. Everything about that token is right except the one thing he cannot obtain, and `verifier.Verify` refuses it. `TestAttack_wrongAudienceRejected` (`internal/oauth/attack_test.go:95`) goes the other way: the mock provider signs a perfectly valid token with its own key, addressed to `"a-different-client"`, and the audience check throws it out. Both assertions run against the real `coreos/go-oidc` verifier, with no stub anywhere in the setup.
 
 ---
 
-## Footgun 7 — Open redirect
+## Footgun 6: tokens at rest
 
-**What the footgun is.** The `redirect_uri` is where the authorization code is
-delivered. If the Client (or AS) accepts redirect targets by *prefix*, *substring*,
-or any fuzzy match, an attacker can craft a URL that passes the check but points
-somewhere they control — and the code lands in the attacker's hands.
+Suppose every check so far passes. The flow is clean, the `id_token` verified, and you hold a refresh token that mints access tokens on demand, which you write out with `os.WriteFile(path, b, 0644)` so the next run can pick it up.
 
-**Why the naive version breaks.** Fuzzy matching is endlessly bypassable.
-`startswith("https://app.example/callback")` is beaten by
-`https://app.example/callback.evil.com` or `https://app.example/callback/../evil`;
-substring matching is beaten by `https://evil.com/https://app.example/callback`; a
-query-string tack-on like `...?next=evil` slips past naive comparisons. Any of
-these that the check accepts becomes an open redirect that leaks the code.
+Every other account on the machine can read that file. So can the backup agent, the log shipper, and the crash reporter that helpfully attaches the working directory.
 
-**How the correct version defends.** `internal/redirect` implements an
-**exact-match allowlist**: a set membership test, nothing more. `Allowed(uri)`
-returns true only if `uri` is byte-for-byte a member of the registered set (and the
-empty string is always rejected). No prefix logic, no normalization, no substring —
-the package doc states outright that prefix/substring matching is "bypassable and
-forbidden."
+`internal/tokenstore` writes to a temp file in the same directory, calls `Chmod(0o600)` explicitly in case a umask had opinions, and renames it into place. The result is `0600` even when the target already existed with looser permissions, and a crash leaves you the old file or the new one with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
 
-> ⚠️ **Honest limitation.** The allowlist is implemented and unit-tested, but it is
-> **not yet wired into the flow engine.** `internal/oauth` currently uses a fixed
-> loopback `redirect_uri` and relies on the provider's own registered-redirect
-> match; the package doc in `flow.go` says so directly, and the README lists wiring
-> the allowlist into the flow as a known limitation / roadmap item. So this defence
-> exists and is proven *in isolation* — it is not yet enforced end-to-end. Treat it
-> as a ready-to-adopt component, not an active flow guard.
+Its own doc comment names the ceiling on all of this: an OS keychain is the stronger production answer, and a `0600` file is a documented trade for a demo that has to run identically on three operating systems with nothing installed.
 
-**How a test proves it.** `TestAllowlist_exactMatchOnly`
-(`internal/redirect/redirect_test.go`) registers one exact URI, asserts it is
-allowed, then feeds a battery of near-misses — `.../callback/../evil`,
-`callback.evil.com`, the substring-embed attack, a `?next=evil` tack-on, a
-scheme swap (`https` vs `http`), and the empty string — and asserts **every one**
-is rejected.
+`TestSave_overwritesPreexistingLoosePermsTo0600` (`internal/tokenstore/tokenstore_test.go:52`) pre-creates the target at `0644`, saves over it, and asserts `0600`, proving the rename path repairs an already-exposed file and does not inherit its mode. `TestLoad_refusesInsecurePerms` (`internal/tokenstore/tokenstore_test.go:37`) chmods a good file to `0644` and asserts `Load` errors.
 
 ---
 
-## Footgun 8 — M2M token mistaken for a user login
+## Footgun 7: open redirect
 
-**What the footgun is.** The Client Credentials grant is for
-machine-to-machine auth: a service authenticating *as itself*, with no human and no
-browser involved. It therefore issues **no `id_token`** and carries **no user
-identity**. The footgun is treating the access token it returns as if a user had
-logged in.
+`strings.HasPrefix` is where this one usually starts.
 
-**Why the naive version breaks.** If your login code path accepts "I got an access
-token" as "a user authenticated," an M2M token — which represents a *machine*, not a
-person — can be fed into it. There is no `sub` to identify a user, so at best you
-log in a phantom; at worst, if you fabricate an identity from machine-scoped
-claims, you conflate a service account with a human session. This is the
-"authorization vs. authentication" confusion from Chapter 1 in its most concrete
-form.
+```go
+if !strings.HasPrefix(uri, "https://app.example/callback") {
+	return errBadRedirect
+}
+```
 
-**How the correct version defends.** `internal/clientcreds` makes the mistake
-*structurally impossible* rather than merely discouraged. Its `Result` type has
-only `AccessToken`, `TokenType`, and `Expiry` — there is **no `Subject`, no
-`IDToken`, no claims field**. There is literally nothing in the return value to
-mistake for a user identity. The grant runs via the official
-`golang.org/x/oauth2/clientcredentials` helper. As Chapter 1 put it: if there was
-no authentication, the code hands you nothing that looks like an identity.
+`https://app.example/callback.evil.com` satisfies that. So does `https://app.example/callback/../evil`. Switch to substring matching and `https://evil.com/?u=https://app.example/callback` walks through instead. Every fuzzy rule has a URL that answers it and lands somewhere else, and the reward for finding one is an authorization code delivered to the attacker.
 
-**How a test proves it.** `TestResult_hasNoUserIdentity`
-(`internal/clientcreds/attack_test.go`) uses reflection to assert the `Result`
-struct exposes none of `IDToken`, `Subject`, `IDTokenClaims`, or `User` — so the
-test *fails* the moment anyone adds such a field, locking the guarantee into the
-type. Separately, `TestAttack_wrongSecretRejected` confirms the grant fails closed
-when the client secret is wrong.
+`internal/redirect` does set membership and stops. `Allowed(uri)` returns true only for a byte-for-byte member of the registered set, the empty string is always false, and there is no prefix logic, no normalisation, and no parsing to disagree about. Its doc comment calls prefix and substring matching "bypassable and forbidden."
+
+> ⚠️ **Honest limitation.** The allowlist is built and unit-tested. It is not wired into the flow engine. `internal/oauth` uses a fixed loopback `redirect_uri` and leans on the provider's own registered-redirect match, the package doc at the top of `flow.go` says so in as many words, and the README carries it as a known limitation. Read it as a component ready to adopt, not as a guard currently standing.
+
+`TestAllowlist_exactMatchOnly` (`internal/redirect/redirect_test.go:5`) registers one URI, confirms it is allowed, then feeds six near misses through: the `../evil` traversal, the `callback.evil.com` suffix, the substring embed, a `?next=evil` tack-on, an `https` swapped in for `http`, and the empty string. Each one is refused.
 
 ---
 
-## Footgun 9 — Stale refresh token reuse
+## Footgun 8: an M2M token mistaken for a user login
 
-**What the footgun is.** Providers that practice *refresh token rotation* hand back
-a **new** refresh token every time you refresh, and invalidate the old one. If your
-Client keeps using the original refresh token after a rotation, it will fail — and,
-importantly, replaying an already-rotated refresh token is a recognized signal of
-token theft (a stolen token being used in parallel with the legitimate one).
+Tests green, six months in production, no incident reported. The interactive login path is the correct one from chapter 1, complete with `state`, `nonce`, PKCE, and a verified `id_token`, and it has been correct since launch. The problem is a second path, added later, by someone who was not building a login.
 
-**Why the naive version breaks.** Suppose your Client refreshes but ignores the new
-refresh token in the response and keeps the one it started with. On the next
-refresh, that token is stale — the provider rejects it, and your session breaks. The
-deeper reason rotation exists: if an attacker steals a refresh token and uses it,
-the rotation means either the attacker or the legitimate client will next present a
-now-invalidated token, letting the provider *detect* the theft. A client that
-clings to the old token both breaks itself and undermines that detection.
+Trace how it gets there.
 
-**How the correct version defends.** `internal/oauth` → `Flow.Refresh()` uses
-`x/oauth2`'s `TokenSource`, which sends `grant_type=refresh_token`, and returns a
-`RefreshResult` whose `RefreshToken` field carries **whatever the provider returned
-— the rotated one**. The doc comment is explicit that callers MUST persist the
-returned `RefreshToken` and discard the one they passed in. A rotated or otherwise
-invalid token fails at `src.Token()` and the method fails closed.
+Your API supports service accounts, so a partner's backend holds a `client_id` and `client_secret` and runs the Client Credentials grant against the same Authorization Server your users sign in through. Nothing there is a mistake, and no human appears anywhere in it. No browser opens, no consent is given, and no `id_token` comes back, because there is nobody for one to describe.
 
-**How a test proves it.** In `internal/oauth/refresh_attack_test.go`:
-`TestAttack_staleRefreshRejected` runs a full flow, does a first refresh (which
-rotates the token away), then attempts a *second* refresh with the now-stale
-original token and asserts it is rejected — proving both that rotation happens and
-that the old token is dead. `TestAttack_forgedRefreshRejected` asserts a
-made-up refresh token is rejected outright.
+Then the mobile team needs a session endpoint. They post an access token to `/session`, the backend introspects it, and the answer contains a `sub`, so the handler builds a session from that `sub`. It works on the first try with real users, and it ships.
+
+The partner's service token is a valid access token from the same issuer. Post it to `/session`. Plenty of providers put the client identifier in `sub` for client-credentials tokens, so introspection answers with something like `svc-partner-batch`, your handler creates a session for it, and every permission your session layer grants now belongs to a principal that was provisioned to read every tenant's data on a nightly batch schedule. Whoever holds that client secret, a CI runner, a config repo, an environment variable baked into an image, can mint that token whenever they want. No user ever consented, and nothing in the session layer can tell.
+
+`internal/clientcreds` removes the raw material. Its `Result` carries `AccessToken`, `TokenType`, and `Expiry`. There is no `Subject`, no `IDToken`, no claims map, and therefore nothing in the return value to build a session out of.
+
+The cost lands on the legitimate case, and you should see it before copying the type. A caller with a good reason to know which machine is calling gets nothing from `Result` either, and has to introspect the token or read its claims through some other path. Making the useful case slightly inconvenient is what buys making the dangerous one unreachable.
+
+What defends that path is a field that does not exist. No code runs, nothing can be misconfigured, and the guarantee survives right up until someone adds a convenience field in a hurry. So a test stands over the absence.
+
+`TestResult_hasNoUserIdentity` (`internal/clientcreds/attack_test.go:36`) reflects over the struct and fails if `IDToken`, `Subject`, `IDTokenClaims`, or `User` ever appears on it. It is a test about a type's shape, and it fires on the pull request that adds the field instead of on the incident that follows. `TestAttack_wrongSecretRejected` (`internal/clientcreds/attack_test.go:13`) covers the other half of the grant, confirming a wrong `client_secret` fails closed.
 
 ---
 
-## Recap
+## Footgun 9: stale refresh token reuse
 
-| # | Footgun | Defence | Proven by |
-|---|---|---|---|
-| 1 | CSRF on callback | unguessable `state` + constant-time compare | `TestAttack_stateMismatchRejected`, `TestConstantTimeEqual` |
-| 2 | id_token replay | per-request `nonce`, caller-side check after verify | `TestAttack_replayedNonceRejected` |
-| 3 | PKCE downgrade | S256-only; no `plain` in the API | `TestChallengeMatchesRFC7636Vector`, `TestNewPair_challengeIsS256OfVerifier` |
-| 4 | Mix-up attack | callback `iss` check (RFC 9207) | `TestAttack_issMismatchRejected` |
-| 5 | id_token forgery | signature/aud/iss/exp via `coreos/go-oidc` JWKS (delegated) | `TestAttack_forgedSignatureRejected`, `TestAttack_wrongAudienceRejected` |
-| 6 | Token at rest | atomic `0600` write, refuses insecure perms | `TestSave_writes0600`, `TestLoad_refusesInsecurePerms` |
-| 7 | Open redirect | exact-match allowlist — ⚠️ **built + tested, not yet wired into the flow** | `TestAllowlist_exactMatchOnly` |
-| 8 | M2M token as user login | Client Credentials `Result` has no identity field | `TestResult_hasNoUserIdentity` |
-| 9 | Stale refresh reuse | rotation: adopt new token, reject old | `TestAttack_staleRefreshRejected`, `TestAttack_forgedRefreshRejected` |
+The bug report says users get logged out after about an hour. Refresh works once, then never again, and nobody can reproduce it locally because the local provider does not rotate.
 
-Run them all with `go test ./...`. Chapter 3 zooms out to the *architecture* — how
-these packages compose, where the flow engine sits, and why the code is split the
-way it is.
+```go
+res, err := flow.Refresh(ctx, saved.RefreshToken)
+if err != nil {
+	return err
+}
+saved.AccessToken = res.AccessToken // and nothing else is saved
+```
 
-**→ [Chapter 3 — Architecture](./03-architecture.md)**
+Read it charitably and it is right. You wanted a new access token, you asked for one, you got one, you stored it. The response also carried a new refresh token, which you dropped, and the provider rotates: every refresh mints a replacement and invalidates the token that was presented. Your second refresh presents a corpse.
+
+That is the visible half, and it is the harmless half. Rotation exists so the provider can detect theft. If a stolen refresh token is used alongside the legitimate one, whichever party goes second presents a token that has already been rotated away, the provider sees a replay it did not expect, and the usual response is to revoke the entire token family for that user. A client that clings to its original token produces that exact signal on every single refresh, for every user, forever.
+
+Follow where that leads. Either the provider's alert is drowned in your traffic and gets tuned out, in which case a real theft goes unnoticed, or the alert works as designed and your users are logged out by a defence that is functioning correctly. A logout bug on the surface, a broken detector underneath.
+
+`Flow.Refresh` builds an `oauth2.TokenSource` from the token you pass in, calls `src.Token()`, and returns a `RefreshResult` carrying whatever `RefreshToken` came back. The doc comment on that type states the obligation in the imperative: callers MUST persist the returned token and discard the one they handed over. A stale or invented token fails at `src.Token()` and the error is returned as-is, with no fallback to the previous value.
+
+Adopting rotation properly has a bill of its own, and it arrives the day you run two replicas. Both read the same stored refresh token, both refresh, and the second one presents a token the first already rotated away, which is indistinguishable from theft at the provider's end. Decide up front which process owns the refresh; a lock bolted on after the first revocation storm is a worse place to start.
+
+`TestAttack_staleRefreshRejected` (`internal/oauth/refresh_attack_test.go:11`) runs a full flow, refreshes once so the mock provider rotates the original away, then refreshes again with that same original and asserts the refusal. One pair of assertions proves both that rotation happened and that the old token is dead. `TestAttack_forgedRefreshRejected` (`internal/oauth/refresh_attack_test.go:44`) sends `"totally-made-up-refresh-token"` and asserts it is turned down, and `TestRefresh_rotatesAndReturnsNewTokens` (`internal/oauth/refresh_test.go:10`) holds the happy path from the other side.
+
+---
+
+Nine holes, and every defence above lives in a small package with one job; chapter 3 lays those packages out side by side and explains why the flow engine is the only one allowed to know about more than one of them at a time.
+
+**→ [Chapter 3: Architecture](./03-architecture.md)**
 
 ---
 
