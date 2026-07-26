@@ -1,6 +1,6 @@
 <!-- nav -->
 [English](../en/03-architecture.md) · **简体中文** · [繁體中文](../zh-Hant/03-architecture.md)
-[« 02-footguns](./02-footguns.md) · [index](../README.md) · [glossary »](./glossary.md)
+[« 上一章：02-footguns](./02-footguns.md) · [index](../README.md) · [下一章：glossary »](./glossary.md)
 
 # 第 3 章：代码是怎么摆的
 
@@ -259,4 +259,4 @@ Fail closed 会把帐单寄到集成那天。一家没有实作 RFC 9207 的 pro
 
 <!-- nav -->
 [English](../en/03-architecture.md) · **简体中文** · [繁體中文](../zh-Hant/03-architecture.md)
-[« 02-footguns](./02-footguns.md) · [index](../README.md) · [glossary »](./glossary.md)
+[« 上一章：02-footguns](./02-footguns.md) · [index](../README.md) · [下一章：glossary »](./glossary.md)

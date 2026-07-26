@@ -1,6 +1,6 @@
 <!-- nav -->
-[« 00-overview](./00-overview.md) · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)
 **English** · [繁體中文](../zh-Hant/01-concepts.md) · [简体中文](../zh-Hans/01-concepts.md)
+prev: [« 00-overview](./00-overview.md) · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)
 
 # Chapter 1: OAuth 2.0 and OIDC, built up from the problem
 
@@ -296,5 +296,5 @@ Nine footguns, one at a time. Each opens with the version you would plausibly ha
 ---
 
 <!-- nav -->
-[« 00-overview](./00-overview.md) · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)
 **English** · [繁體中文](../zh-Hant/01-concepts.md) · [简体中文](../zh-Hans/01-concepts.md)
+prev: [« 00-overview](./00-overview.md) · [index](../README.md) · [next: 02-footguns »](./02-footguns.md)

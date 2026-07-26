@@ -1,6 +1,6 @@
 <!-- nav -->
 [English](../en/02-footguns.md) · **简体中文** · [繁體中文](../zh-Hant/02-footguns.md)
-[« 01-concepts](./01-concepts.md) · [index](../README.md) · [03-architecture »](./03-architecture.md)
+[« 上一章：01-concepts](./01-concepts.md) · [index](../README.md) · [下一章：03-architecture »](./03-architecture.md)
 
 # 第 2 章：各种 footgun，以及它们是怎么被防住的
 
@@ -308,4 +308,4 @@ saved.AccessToken = res.AccessToken // 其他什么都没存
 
 <!-- nav -->
 [English](../en/02-footguns.md) · **简体中文** · [繁體中文](../zh-Hant/02-footguns.md)
-[« 01-concepts](./01-concepts.md) · [index](../README.md) · [03-architecture »](./03-architecture.md)
+[« 上一章：01-concepts](./01-concepts.md) · [index](../README.md) · [下一章：03-architecture »](./03-architecture.md)

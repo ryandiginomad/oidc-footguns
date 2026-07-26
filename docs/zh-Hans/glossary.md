@@ -1,6 +1,6 @@
 <!-- nav -->
 [English](../en/glossary.md) · **简体中文** · [繁體中文](../zh-Hant/glossary.md)
-[« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
+[« 上一章：03-architecture](./03-architecture.md) · [index](../README.md) · 下一章：—
 
 # 词汇表
 
@@ -74,4 +74,4 @@
 
 <!-- nav -->
 [English](../en/glossary.md) · **简体中文** · [繁體中文](../zh-Hant/glossary.md)
-[« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
+[« 上一章：03-architecture](./03-architecture.md) · [index](../README.md) · 下一章：—

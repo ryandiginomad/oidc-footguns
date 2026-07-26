@@ -1,6 +1,6 @@
 <!-- nav -->
 [English](../en/00-overview.md) · **繁體中文** · [简体中文](../zh-Hans/00-overview.md)
-— · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
+上一章：— · [index](../README.md) · [下一章：01-concepts »](./01-concepts.md)
 
 # 第 0 章：先把它跑起來
 
@@ -61,4 +61,4 @@ demo 還有第二個模式。`go run ./cmd/oauthclient -mode m2m` 對著同一�
 
 <!-- nav -->
 [English](../en/00-overview.md) · **繁體中文** · [简体中文](../zh-Hans/00-overview.md)
-— · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
+上一章：— · [index](../README.md) · [下一章：01-concepts »](./01-concepts.md)

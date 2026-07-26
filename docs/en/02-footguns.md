@@ -1,6 +1,6 @@
 <!-- nav -->
-prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
 **English** · [繁體中文](../zh-Hant/02-footguns.md) · [简体中文](../zh-Hans/02-footguns.md)
+prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
 
 # Chapter 2: The footguns, and how they are defended
 
@@ -307,5 +307,5 @@ Nine holes, and every defence above lives in a small package with one job; chapt
 ---
 
 <!-- nav -->
-prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)
 **English** · [繁體中文](../zh-Hant/02-footguns.md) · [简体中文](../zh-Hans/02-footguns.md)
+prev: [« 01-concepts](./01-concepts.md) · [index](../README.md) · [next: 03-architecture »](./03-architecture.md)

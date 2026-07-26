@@ -1,6 +1,6 @@
 <!-- nav -->
 [English](../en/03-architecture.md) · **繁體中文** · [简体中文](../zh-Hans/03-architecture.md)
-[« 02-footguns](./02-footguns.md) · [index](../README.md) · [glossary »](./glossary.md)
+[« 上一章：02-footguns](./02-footguns.md) · [index](../README.md) · [下一章：glossary »](./glossary.md)
 
 # 第 3 章：程式碼是怎麼擺的
 
@@ -259,4 +259,4 @@ Fail closed 會把帳單寄到整合那天。一家沒有實作 RFC 9207 的 pro
 
 <!-- nav -->
 [English](../en/03-architecture.md) · **繁體中文** · [简体中文](../zh-Hans/03-architecture.md)
-[« 02-footguns](./02-footguns.md) · [index](../README.md) · [glossary »](./glossary.md)
+[« 上一章：02-footguns](./02-footguns.md) · [index](../README.md) · [下一章：glossary »](./glossary.md)
