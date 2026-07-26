@@ -1,6 +1,6 @@
 # oidc-footguns
 
-> 📚 Full guide (English · 繁中 · 简中) → [docs/](docs/) — learn OAuth/OIDC from scratch and how each footgun is defended.
+> 📚 Full guide (English · 繁體中文) → [docs/](docs/) — learn OAuth/OIDC from scratch and how each footgun is defended.
 
 A correct-by-default OAuth 2.0 / OIDC **client** (relying party) in Go — built to make the common OAuth/OIDC footguns visible and defended. Authorization-code + PKCE against a self-contained mock provider; no external setup to run.
 
