@@ -2,180 +2,307 @@
 [English](../en/02-footguns.md) · **繁體中文** · [简体中文](../zh-Hans/02-footguns.md)
 [« 01-concepts](./01-concepts.md) · [index](../README.md) · [03-architecture »](./03-architecture.md)
 
-# 第 2 章 — Footgun 們，以及它們如何被防禦
+# 第 2 章：各種 footgun，以及它們是怎麼被防住的
 
-第 1 章建立了心智模型：OAuth 授予*存取權*（access）、OIDC 證明*身分*（identity），而 Authorization Code + PKCE flow 就是 Client 安全取得 token 的方式。這一章是回報時刻。它會逐一拆解一個天真（naive）的 OAuth/OIDC client 會被攻陷的每一種具體方式——也就是 *footgun*（自傷陷阱）——並說明錯誤本身、它讓哪種攻擊成立、這個 repo 出貨的防禦手段，以及證明該防禦確實有效的測試。
+九個，一個接一個。每一個都是那種編得過、跑得動、review 也挑不出毛病的程式碼，而它已經壞了。
 
-以下每一小節都遵循**相同的四拍格式**，所以你可以用任何順序閱讀：
+底下每一個都有一支測試回答它：拿真的攻擊去打出貨版程式碼，然後要求它拒絕。這批 adversarial 測試分在三個檔案裡。`internal/oauth/attack_test.go` 收了七支，全部瞄準 flow 引擎；剩下的在 `internal/oauth/refresh_attack_test.go` 和 `internal/clientcreds/attack_test.go`。unit test 就擺在它負責的那個 package 旁邊。`go test ./...` 把全部跑一次，對手是 `internal/mockidp` 這台 mock provider，它用一把真的 RSA 金鑰簽 token。下面說某個偽造「被拒絕了」的時候，動手拒絕它的是一次貨真價實的簽章驗證，金鑰現查自一份活的 JWKS。
 
-1. **這個 footgun 是什麼** — 直白說明錯誤本身。
-2. **naive 版本為什麼會被攻破** — 具體的攻擊情境，不是空談。
-3. **正確版本如何防禦** — 這個 repo 實際做了什麼，附真實 code path。
-4. **測試如何證明** — 若防禦回歸（regress）就會失敗的 adversarial 或 unit test，附檔案與函式連結。
-
-開始前先說一句誠實話。這個專案在「函式庫做的」和「我們手工做的」之間畫了一條硬線。簽章與標準 claim 檢查委派給有維護的 `coreos/go-oidc` 函式庫——手刻 JWT 加密*本身*就是一種 footgun（footgun 5）。手寫的防禦是函式庫留給呼叫端（caller）的請求綁定（request-binding）檢查。而當某個防禦已經寫好、但**尚未接進實際 flow**時，這一章會大聲說出來（footgun 7）。roadmap 絕不會被包裝成已完成。
-
-全篇引用的 adversarial 測試位於 `internal/oauth/attack_test.go` 與 `internal/oauth/refresh_attack_test.go`；各防禦的 unit test 則放在對應套件旁邊。
-
----
-
-## Footgun 1 — Callback 上的 CSRF
-
-**這個 footgun 是什麼。** 你的 Client 的 callback URL（`/callback`）會接受任何送達的 authorization code，卻沒有辦法判斷*這個瀏覽器*是不是真的發起這個 flow 的那個。callback 是一個普通的 GET request；任何人都可以構造一個連結指向它。
-
-**naive 版本為什麼會被攻破。** 這就是*登入 CSRF*（login CSRF，又稱 account fixation）。攻擊者用**自己的**帳號啟動一個真實的 OAuth flow，一路走到拿到一個合法的 authorization code 為止，但不去兌換它。取而代之，他們誘騙你已登入的瀏覽器去造訪你 Client 的 callback URL，但帶的是*攻擊者的* code（一個 image tag、一個連結、一個 redirect）。你的 Client 看到一個格式正確的 callback，兌換了 code，然後悄悄把*你的*session 綁到*攻擊者的*帳號上。從那一刻起，你儲存的一切——付款方式、上傳的檔案、筆記——都流入一個攻擊者掌控、之後可以隨時登入的帳號。你根本不會發現：登入「成功了」。
-
-**正確版本如何防禦。** 在 redirect 之前，Client 產生一個無法猜測的 `state` 值並記住它。Authorization Server 會在 callback 上把 `state` 原樣回傳。Client 只在回傳的 `state` 與自己儲存的相符時才接受這次 callback——而且是用*常數時間*（constant time）比對，這樣比對過程就不會被 timing 攻擊探測。因為攻擊者猜不到綁在你瀏覽器這次 flow 上的 `state`，他們偽造的 callback 會帶著錯誤的 `state`，因而被拒絕。
-
-- 產生：`internal/state` → `NewRandomString()` 產生 256 位元熵（32 個來自 `crypto/rand` 的隨機位元組，以 base64url 編碼成 43 個字元）。
-- 比對：`internal/state` → `ConstantTimeEqual()` 包裝了 `crypto/subtle.ConstantTimeCompare`。
-- 執行點：`internal/oauth` → `Flow.Finish()` 在對 code 做任何事情之前，就先以 `state mismatch: possible CSRF` 拒絕（`flow.go` 裡的 `ConstantTimeEqual(req.State, cb.State)` guard）。
-
-**測試如何證明。** `TestAttack_stateMismatchRejected`（`internal/oauth/attack_test.go`）先跑一次真實的 authorization request，然後把回傳的 `state` 覆寫成 `"tampered-state"`——正是一個偽造 callback 的樣子——並斷言 `Finish` 會回傳錯誤。在 unit 層級，`TestConstantTimeEqual`（`internal/state/state_test.go`）釘死了比較器的行為，包括不同長度的輸入必定判定為不相等。
+| Footgun | 證明它的測試 |
+|---|---|
+| [1. Callback 上的 CSRF](#footgun-1callback-上的-csrf) | `TestAttack_stateMismatchRejected` |
+| [2. id_token 重放](#footgun-2id_token-重放) | `TestAttack_replayedNonceRejected` |
+| [3. PKCE 降級](#footgun-3pkce-降級) | `TestAttack_wrongPKCEVerifierRejected` |
+| [4. Mix-up 攻擊](#footgun-4mix-up-攻擊) | `TestAttack_issMismatchRejected` |
+| [5. id_token 偽造](#footgun-5id_token-偽造) | `TestAttack_forgedSignatureRejected` |
+| [6. 躺在磁碟上的 token](#footgun-6躺在磁碟上的-token) | `TestSave_overwritesPreexistingLoosePermsTo0600` |
+| [7. Open redirect](#footgun-7open-redirect) | `TestAllowlist_exactMatchOnly` |
+| [8. 把 M2M token 當成使用者登入](#footgun-8把-m2m-token-當成使用者登入) | `TestResult_hasNoUserIdentity` |
+| [9. 重用被輪替掉的 refresh token](#footgun-9重用被輪替掉的-refresh-token) | `TestAttack_staleRefreshRejected` |
 
 ---
 
-## Footgun 2 — id_token 重放攻擊
+## Footgun 1：Callback 上的 CSRF
 
-**這個 footgun 是什麼。** 你驗證了一個 `id_token` 確實是由 Authorization Server 簽發的，然後就把它當成一次新鮮的登入。但簽章只證明這個 token *曾經在某個時間點被 AS 簽發過*——不能證明它屬於*現在正在發生的*這次登入嘗試。
+先看你第一次會寫出來的那個 callback handler。
 
-**naive 版本為什麼會被攻破。** 一個已簽章的 `id_token` 是一份自成一體、可攜帶的身分證明。如果攻擊者截獲了一個合法的 token——來自一份 server log、一台共用裝置、一份外洩的備份、一個被入侵的 proxy——他們就可以把這個同樣正確簽章的 token 拿到你的 Client 上、發起一次*全新的*登入嘗試。每一項簽章檢查都會通過，因為這個 token 貨真價實；它只是被*重放*（replay）了而已。若沒有逐次請求的綁定，你的 Client 無法分辨「使用者剛剛認證過」和「有人重新提交了上週的 token」。
+```go
+func callback(w http.ResponseWriter, r *http.Request) {
+	code := r.URL.Query().Get("code")
+	tok, err := conf.Exchange(r.Context(), code)
+	if err != nil {
+		http.Error(w, "exchange failed", http.StatusBadRequest)
+		return
+	}
+	startSession(w, tok)
+}
+```
 
-**正確版本如何防禦。** Client 為每次請求產生一個全新、無法猜測的 `nonce`，並在 `/authorize` 時送出去。AS 會把它以 claim 的形式嵌入 `id_token` 裡。**在**函式庫驗證過 token 為真之後，Client 會檢查 `nonce` claim 是否等於它為*這次* flow 產生的值。被重放的 token 帶的是舊的 `nonce`，不會相符，因此被拒絕。這個檢查刻意放在呼叫端進行：JWT 函式庫確認 token 是真的，但把它綁定到*你的*請求則留給你——這正是這個專案存在的目的所在的那個缺口。空的 nonce 會被當成失敗處理，而不是放行，所以 replay 防護不會被悄悄跳過。
+第 0 章已經帶攻擊者走過這個 handler，他手上那張 code 來自他自己的帳號，所以這裡從後面一步接下去。你現在登入的是他的帳號。這件事很難在腦袋裡擺穩，因為你什麼都沒被拿走。從這一秒起，你產出的每一樣東西都歸檔到一個他想登入就登入得進去的地方，而把你送到那裡的那次登入，一路順利。
 
-- 檢查：`internal/oidcverify` → `CheckNonce(want, gotFromToken)` — 用常數時間比較器，在值為空*或*不相符時拒絕。
-- 順序：`internal/oauth` → `Flow.Finish()` 先呼叫 `verifier.Verify(...)`，*然後*才呼叫 `CheckNonce(req.Nonce, idt.Nonce)`——nonce 只會在 token 已經被驗證過之後才被檢查。
+這個 handler 少了什麼，那個少掉的東西本來又該從哪來？`golang.org/x/oauth2` 的 `conf.AuthCodeURL(state)` 收一個 `state` 參數，所以很多 client 確實生了，也確實送出去了。函式庫把它掛上重導向網址，接著就當這個值從來沒有存在過。`Exchange` 沒有 `state` 參數，沒有哪個變體收得下它，也沒有任何管道知道曾經有過一次 callback。你生出來的那個值要不要拿去比對，是你自己得寫的一行，不然就是根本不存在的一行。
 
-**測試如何證明。** `TestAttack_replayedNonceRejected`（`internal/oauth/attack_test.go`）完成一次真實的 authorization 步驟，然後把 flow 記住的 nonce 換成 `"a-different-nonce-than-the-token-carries"`——模擬一個綁定到*不同*請求的 `id_token` 卻出現在這次 callback 裡——並斷言 `Finish` 會拒絕它。
+產生方式、常數時間比對、doc comment 裡那條長度的但書，`internal/state` 的這幾件事第 1 章都拆過了。沒講的是這個比對站在哪一格。`Flow.Finish` 把它排在第二順位，前面只有「把 authorization error 攤開來」這一步，後面才輪到 `CheckIssuer` 和 `Exchange`。輪到它的時候，那張 code 一次都還沒被碰過。偽造的 callback 就死在那裡，手上握著一張沒兌換的 code。
+
+`TestAttack_stateMismatchRejected`（`internal/oauth/attack_test.go:37`）驅動一次真的 `/authorize`，接住回來的 callback，把 `cb.State` 蓋成 `"tampered-state"`，然後要求 `Finish` 交出一個錯誤。它下面墊著 `TestConstantTimeEqual`（`internal/state/state_test.go:25`），把比較器釘在「其中一邊剛好是另一邊的前綴」那種輸入上。
 
 ---
 
-## Footgun 3 — PKCE 降級攻擊
+## Footgun 2：id_token 重放
 
-**這個 footgun 是什麼。** PKCE（Proof Key for Code Exchange）把 code 兌換綁定到一個只有原始 Client 知道的秘密上。RFC 7636 定義了*兩種*方法：`S256`，Client 送出 `BASE64URL(SHA256(verifier))`；以及 `plain`，challenge 直接*等於* verifier，完全不做雜湊。任何提供或接受 `plain` 的 client——即使只是當作「備援」——都有降級 footgun。
+簽章講的是過去。它說：這份 payload 是 Authorization Server 鑄出來的，而且從那之後沒有人動過一個 byte。這句話它會一直講下去，句句屬實，直到這份 token 的效期走完。
 
-**naive 版本為什麼會被攻破。** PKCE 的整個重點在於：即使攻擊者截獲了前端通道（front-channel）的 `code_challenge`，仍然無法完成兌換，因為他們還需要未經雜湊的 `code_verifier`，而這個值根本不會走前端通道。用了 `plain` 的話，challenge *就是* verifier——所以截獲 challenge 的攻擊者能直接得知 verifier，並自行兌換被偷走的 authorization code。光是在 `S256` 之外還提供 `plain` 就已經很危險：中間人（man-in-the-middle）可以把請求降級成 `plain`，讓保護失效。
+底下這段程式碼把它當成在講現在：
 
-**正確版本如何防禦。** `internal/pkce` 套件只產生 **S256-only** 的配對，API 上*完全沒有 `plain` 選項*——降級不是一個可以被關掉的設定，而是根本無法在這個 API 裡被觸及。這個套件把雜湊計算委派給官方的 `golang.org/x/oauth2` helper（`GenerateVerifier`、`S256ChallengeFromVerifier`），而 `Pair.Method` 永遠是字串 `"S256"`。flow engine 在 `/authorize` 時透過 `oauth2.S256ChallengeOption` 接進來，在 token 兌換時透過 `oauth2.VerifierOption`（`internal/oauth`、`Flow.Start` / `Flow.Finish`）。
+```go
+idt, err := verifier.Verify(ctx, rawIDToken)
+if err != nil {
+	return err
+}
+return startSession(idt.Subject) // 驗過了，所以就是登入了
+```
 
-**測試如何證明。** `internal/pkce/pkce_test.go` 裡有三個測試把這件事鎖死：`TestNewPair_challengeIsS256OfVerifier` 斷言 method 是 `"S256"`，並且——關鍵的一點——challenge **不等於** verifier（這正是 `plain` 會產生的結果）；`TestChallengeMatchesRFC7636Vector` 把輸出釘死在官方 RFC 7636 Appendix B 的測試向量上,所以任何對雜湊計算的意外變動都會被抓到；而在 flow 層級,`TestAttack_wrongPKCEVerifierRejected`（`internal/oauth/attack_test.go`）確認 token endpoint 會拒絕一次 verifier 與先前送出的 challenge 不相符的兌換。
+兩行驗證，一個 session。網路上找得到的 OIDC 範例大半是這個形狀，而它少了一行。
+
+發一份合法的 `id_token` 給攻擊者。來源不缺：一份把 request body 記下來的存取日誌、客服工程師隨手附在工單上的 `.har`、一份 crash dump、一個權限伸得比誰稽核過的都遠的瀏覽器擴充套件。他把它當成一次全新的登入，送進你的 client。簽章驗得過，因為伺服器真的簽了它。`iss` 對得上你信任的那個 issuer。`aud` 上寫的正是你的 `client_id`，畢竟這份 token 本來就是為你鑄的。只要他在一小時內動手，`exp` 也還開著。你做的每一項檢查都回報成功，而這份 token 是重放的。
+
+這樣一份 token 能從哪裡送進來？任何一個會收下「不是你自己的 back channel 抓回來的」`id_token` 的入口。手機端把一份 `id_token` 貼給你的後端來開 session；hybrid flow 讓 `id_token` 走瀏覽器回來；SSO bridge 收合作夥伴遞過來的 token。單走 authorization code 會把暴露面收窄，因為 token 走的是攻擊者寫不進去的那條通道。義務則沒有跟著消失：既然你送了 `nonce`，你就得檢查它。
+
+`Flow.Start` 生這個 nonce，用的是跟 `state` 同一個 256 bit 來源，再透過 `oidc.Nonce` 串進請求。`Flow.Finish` 呼叫 `oidcverify.CheckNonce(req.Nonce, idt.Nonce)` 的時機一定在 `verifier.Verify` 回來之後，絕不更早，因為簽章確認以前，那個 claim 只是攻擊者挑的一串字。`CheckNonce` 對任一邊的空值都拒絕，理由寫成 `nonce missing: cannot confirm replay protection`。缺席在這裡判失敗，沒有被算成一致。
+
+一份貨真價實、剛剛鑄出來、簽章正確、收件人也確實寫著你的 token，只要它的 nonce 屬於另一次請求，照樣會被退。這件事有一支測試按著：`internal/oauth/attack_test.go:84` 的 `TestAttack_replayedNonceRejected` 把 flow 跑到 callback，再把 `req.Nonce` 換成 `"a-different-nonce-than-the-token-carries"`。光是綁錯對象，flow 就停了。空值那一半歸 `TestCheckNonce` 管，在 `internal/oidcverify/oidcverify_test.go:5`。
 
 ---
 
-## Footgun 4 — Mix-up 攻擊
+## Footgun 3：PKCE 降級
 
-**這個 footgun 是什麼。** 當一個 Client 要與**不止一個** Authorization Server 對話時（比如「用 Google 登入」*以及*「用企業 IdP 登入」），它必須知道某個 callback 是*從哪一個* AS 來的。如果它只是憑假設判斷,一個能操控或影響其中一個 AS 的攻擊者就能把兩者的線路接錯。
+RFC 7636 給了兩種算 PKCE challenge 的方法，其中一種根本算不上 challenge。`S256` 送的是 `BASE64URL(SHA256(verifier))`。`plain` 送的是 verifier 本身，不做雜湊，只是換了個欄位名。它當年寫進規格，是為了 2015 年那些算不動 SHA-256 的裝置。
 
-**naive 版本為什麼會被攻破。** 這就是經典的 *mix-up 攻擊*,需要一張圖來說明。受害者原本打算透過誠實的 AS（**AS-A**）登入,但攻擊者運營著 Client 同樣信任的第二個伺服器（**AS-Evil**）。攻擊者操縱受害者,讓 authorization *request* 送到 AS-A,同時卻讓 Client 誤以為回應是來自 AS-Evil——於是它把 code（或用於兌換的憑證）送去*錯誤的* token endpoint。如果 Client 拿 AS-A 的 code 到 AS-Evil 的 endpoint 兌換,攻擊者就能收割它；如果它拿攻擊者提供的 code 到 AS-A 兌換,卻誤以為那是 AS-Evil,線路就是反過來被接錯。無論哪一種,「我到底在跟哪個 AS 講話?」這個混淆本身就是漏洞。
+把它請回來的那段程式碼很少是誰在魯莽行事。多半是一塊相容性補丁：
+
+```go
+// 讓 2019 年那批 mobile build 還能動
+method := "S256"
+if !clientSupportsS256(userAgent) {
+	method = "plain"
+}
+u := authURL(clientID, redirectURI, challengeFor(verifier, method), method)
+```
+
+攻擊者不必等這個分支被觸發。方法他自己挑就行，前提是他改得到那個正在送出去的 authorization request，而前端通道能站的位置不少：同一台裝置上搶註冊了你自訂 URL scheme 的另一個 app、別人編出來的 in-app 瀏覽器、公司 IT 要使用者裝上去的代理伺服器。
+
+於是他改兩個欄位。`code_challenge_method` 變成 `plain`，`code_challenge` 換成他自己挑的值，叫它 `X`。使用者接著在真的 provider 上真的登入、真的按下同意。伺服器把 `X` 跟它即將發出的那張 code 存在一起，因為送到它面前的 challenge 就是它會留下的那一個。code 從他本來就在讀的那條通道回來，他收下。
+
+現在他拿這張 code、你那個公開的 `client_id`，加上 `code_verifier=X`，往 token endpoint 送。`plain` 的規則是拿收到的 verifier 去比存下來那個 challenge，伺服器看到 `X` 等於 `X`，token 就交出去了。你的 app 晚一步拿同一張 code 去兌換，得到的回覆是這張已經用掉了。使用者那邊看到的，是一次沒有理由的登入失敗。
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant U as User (browser)
-  participant C as Client (multi-AS)
-  participant A as AS-A (honest)
-  participant E as AS-Evil (attacker)
+  participant Y as 你的 app
+  participant M as 攻擊者<br/>（站在前端通道上）
+  participant AS as Authorization Server
 
-  Note over C: Client 同時信任 AS-A 與 AS-Evil
-  U->>C: 開始登入(攻擊者引導向 AS-Evil)
-  C->>U: 導向 AS-A 的 /authorize
-  U->>A: 在 AS-A 上完成認證
-  A->>U: 帶著合法的 AS-A code 導回
-  U->>C: Callback — 但這是哪個 AS 發的?
-  Note over C: naive client 假設是 AS-Evil →<br/>把 AS-A 的 code 送去 AS-Evil 的 token endpoint
-  C->>E: POST /token(AS-A 的 code)
-  E-->>C: 攻擊者現在握有一個合法的 AS-A code
-  Note over C: RFC 9207 修法:AS-A 在 callback 上蓋上 iss=AS-A;<br/>Client 因為 iss 與預期的 AS 不符而拒絕
+  Y->>M: /authorize（method=S256，<br/>code_challenge=S256(v)）
+  Note over M: 兩個欄位都改掉：<br/>method=plain、code_challenge=X
+  M->>AS: /authorize（method=plain、code_challenge=X）
+  AS-->>M: 帶著 code 導回來
+  Note over M: 把 code 留下。<br/>X 是他挑的，verifier 等於在他手上
+  M->>AS: POST /token（code、client_id、<br/>code_verifier=X）
+  Note over AS: plain：verifier 等於存下的 challenge 嗎？<br/>X == X，是的
+  AS-->>M: access_token + id_token
+  Y->>AS: POST /token（code、code_verifier=v）
+  AS-->>Y: 拒絕：這張 code 已經用掉了
 ```
 
-**正確版本如何防禦。** RFC 9207 在 authorization *回應*(也就是 callback)上加了一個 `iss`(issuer,發行者)參數。Client 會記錄自己是用哪個 issuer 發起這次 flow 的,並在 callback 上、*在碰 code 之前*先確認回傳的 `iss` 與那個預期的 issuer 相符。一個接錯線的回應會帶著錯誤的 `iss`,因而被拒絕。
+`internal/pkce` 把它構得到的那一段處理掉了。`New()` 回傳的 `Pair`，`Method` 是字面值 `"S256"`，而整個 package 裡沒有任何參數、選項或第二個建構函式生得出別的東西。雜湊本身交給 `oauth2.GenerateVerifier` 和 `oauth2.S256ChallengeFromVerifier`。`Flow.Start` 用 `oauth2.S256ChallengeOption(p.Verifier)` 掛上 challenge，`Flow.Finish` 用 `oauth2.VerifierOption(req.Verifier)` 把原始 verifier 送回去。
 
-- 檢查:`internal/oidcverify` → `CheckIssuer(want, gotFromCallback)` — 如果預期的 issuer 沒設定、callback 沒帶 `iss`,或兩者不相符(常數時間比較),就拒絕,並回傳 `iss mismatch: possible mix-up attack`。
-- 執行點:`internal/oauth` → `Flow.Finish()` 在 `state` 檢查之後、code 兌換之前,呼叫 `CheckIssuer(f.Issuer, cb.Iss)`。
+這樣買到了什麼，得講清楚，因為上面那張圖拿去打一個只做 S256 的 client，一樣打得穿。強制執行這件事發生在 Authorization Server 那一端，而通往降級的路有兩條。規格替你關掉的是其中一條。
 
-**測試如何證明。** `TestAttack_issMismatchRejected`(`internal/oauth/attack_test.go`)跑一次真實的 authorization 步驟,把 callback 的 `iss` 覆寫成 `"https://evil.example"`,並斷言 `Finish` 會拒絕它。
+OAuth 2.0 的 security best current practice，也就是 RFC 9700，把兩邊的義務分得很開。Client **SHOULD** 用 S256，那份文件說它是唯一不會暴露 verifier 的方法。Server **MUST** 支援 PKCE，而且 **MUST** 拿收到的 verifier 去對它發 code 當下記下的 challenge 與 method。第二條要求殺掉的是比較便宜的那個攻擊：某人手上有你的 code 和你的 S256 challenge，跑去 token endpoint 宣稱自己用的是 `plain`，再把 challenge 原樣當成 verifier 交回去。上面那張圖它管不到，因為在那條路上，被記下來的 method 真的就是 `plain`，請求在抵達之前就被改寫過了。
 
----
+RFC 9700 和 OAuth 2.1 的草案都沒有直接禁掉 `plain`；草案裡那些算不動 SHA-256 的 client 仍然可以用，由 server 自己選擇是否開放。所以把它從你這一側刪掉，刪掉的是你真正管得到的兩樣東西：一個不必攻擊者出手就把降級遞給他的分支，還有某人凌晨三點為了讓一個壞掉的 client 重新能動而扳下去的那個設定開關。
 
-## Footgun 5 — id_token 偽造
-
-**這個 footgun 是什麼。** 一個 `id_token` 唯有在你*驗證*過它之後才算是身分證明——它的簽章(證明是 AS 簽發、且未被竄改)、它的 `aud`(證明它是為*你的* `client_id` 鑄造的)、它的 `iss`(受信任的 issuer),以及它的 `exp`(尚未過期)。跳過其中任何一項——或者更糟,直接解出 JWT、相信裡面的 claim 卻不檢查簽章——都會把 `id_token` 變成一個攻擊者可以任意編輯的文字檔。
-
-**naive 版本為什麼會被攻破。** JWT 說穿了就是 base64url 編碼的 JSON,後面接一個簽章。如果你不驗簽就讀 `sub`,攻擊者可以把 `sub` 改成任何使用者、以他們的身分登入。如果你驗了簽章卻跳過 `aud`,攻擊者可以把一個為*另一個*應用程式鑄造的 `id_token` 重放到你這裡。如果你跳過 `exp`,過期的身分聲明會被永遠視為有效。
-
-**正確版本如何防禦——以及為什麼要委派出去。** 這是這個 repo 刻意**不**手刻的唯一一個 footgun,因為**手刻 JWT 加密本身就是一種 footgun**:JWKS 金鑰輪替(key rotation)、演算法混淆(`alg: none`、RS256 對 HS256)、以及常數時間的簽章檢查,正是自訂程式碼最容易引入新漏洞的地方。所以簽章、`aud`、`iss`、`exp` 的驗證都委派給有維護的 `coreos/go-oidc` 函式庫。**呼叫端**從 provider 建構一個 `*oidc.IDTokenVerifier`(以預期的 `client_id` 作為 audience 設定),把它傳入 `Flow.Finish`,`Flow.Finish` 會在 `internal/oauth` 裡呼叫 `verifier.Verify(ctx, rawID)`;任何簽章/aud/iss/exp 失敗都會回傳錯誤,flow 會 fail closed(失敗時關閉,而非放行)。刻意在呼叫端建構這個 verifier(在真實 flow 裡是 `cmd/oauthclient`、在 adversarial 測試裡則是各自的測試 setup)——這正是讓測試能夠注入 mock provider 的 verifier 的關鍵。`internal/oidcverify` 的套件文件明白寫出這個切分:函式庫負責 token 本身的有效性,呼叫端負責請求綁定(nonce、callback 的 iss)。
-
-**測試如何證明。** `internal/oauth/attack_test.go` 裡有兩個 adversarial 測試直接對委派出去的 verifier 出手:`TestAttack_forgedSignatureRejected` 用一把*不同*、不在 provider JWKS 裡的 RSA 金鑰鑄造一個 `id_token`(甚至沿用了真實的 `kid` header),並斷言 `verifier.Verify` 會拒絕它;`TestAttack_wrongAudienceRejected` 鑄造一個*正確*簽章、但 audience 是 `"a-different-client"` 的 token,並斷言 audience 檢查會拒絕它。這兩者都是拿真正的 `coreos/go-oidc` verifier 去驗證的,不是 stub。
+method 字串只是第一關。`TestNewPair_challengeIsS256OfVerifier`（`internal/pkce/pkce_test.go:8`）看完它，再去看真正分辨這兩種方法的那件事：斷言 challenge 不等於 verifier。拿 RFC 7636 附錄 B 的官方向量把推導釘死，好讓一個有算、但悄悄算錯的雜湊也躲不掉，這件事交給 `TestChallengeMatchesRFC7636Vector`（`internal/pkce/pkce_test.go:38`）。到了 flow 這一層，一趟已經走到正當 callback 的 flow，只要 `req.Verifier` 換成對不上先前那個 challenge 的字串，兌換就失敗（`TestAttack_wrongPKCEVerifierRejected`，`internal/oauth/attack_test.go:117`）。
 
 ---
 
-## Footgun 6 — 靜態儲存的 token
+## Footgun 4：Mix-up 攻擊
 
-**這個 footgun 是什麼。** token(access token、refresh token、`id_token`)必須在多次執行之間被持久化(persist)在某處。如果它們落到一個機器上其他使用者也能讀取的檔案裡,即使每一個*協定*步驟都做對了,token 依然算是外洩。
+前面每一個 footgun，落點都是一個只跟一台 Authorization Server 講話的 client。這一個要兩台，而第二台比聽起來好弄。
 
-**naive 版本為什麼會被攻破。** refresh token 是一個長效的持有型憑證(bearer credential)——誰握有它,誰就能鑄造新的 access token。把 token 寫進一個所有人或同群組可讀的檔案(`0644`)裡,意味著任何其他本機使用者、任何備份工作、任何 log 收集代理都能撿走它。一個更隱蔽的變體是:*非原子性*(non-atomic)的寫入方式,可能在寫入的過程中暫時留下一個部分寫入、短暫可被任何人讀取的檔案,或是在程式崩潰後留下一個被截斷的檔案。
+你的登入頁面上有「使用 Google 登入」，也有「使用貴公司的 IdP 登入」，而後面那個選項是自助的：企業客戶自己註冊 issuer、自己的 endpoint、自己的 metadata 網址。攻擊者以客戶身分申請一個。他現在是你的 client 信任的 issuer 之一，什麼都沒攻破，而這就是全部的前置條件。
 
-**正確版本如何防禦。** `internal/tokenstore` 做了三件事:(1)`Save` 先在*同一個目錄*建立一個 `0600` 的暫存檔,明確地把它 `Chmod` 成 `0600`(防範 umask 的怪異行為),然後用 `os.Rename` 把它換到正式位置——所以寫入是**原子性**的,而且結果永遠是 `0600`,即使目標檔案原本就以較寬鬆的權限存在也一樣;(2)`Load` **拒絕**讀取任何權限比 `0600` 寬鬆的檔案(`perm&0o077 != 0`),以一個可行動的錯誤 fail closed,而不是悄悄相信一個已經外洩的檔案。套件文件坦承 OS keychain 才是更強的正式環境選擇——`0600` 檔案是為了一個自成一體、跨平台的 demo 所做的刻意、有記錄在案的取捨(這和 README 的 roadmap 一致)。
+接下來看線是怎麼接錯的。
 
-**測試如何證明。** 在 `internal/tokenstore/tokenstore_test.go` 裡:`TestSave_writes0600` 斷言一個剛儲存的檔案權限恰好是 `0600`;`TestLoad_refusesInsecurePerms` 把一個檔案 chmod 成 `0644`,並斷言 `Load` 會回傳錯誤;`TestSave_overwritesPreexistingLoosePermsTo0600` 事先建立一個 `0644` 的檔案,並斷言 `Save` 會把它強制改回 `0600`——證明這條原子性 rename 的路徑會修正一個已經外洩的檔案,而不是繼承它的權限。
+先讓受害者對著他的租戶啟動一次登入，一條連結就夠。你的 client 每一步都做對了。它生 `state`、生 `nonce`、生一組 PKCE，記下這趟 flow 屬於他的 issuer，再把瀏覽器導去他的 `/authorize`。那個 endpoint 歸他管，所以他沒有給登入頁面，而是回了一個自己的重導向，把瀏覽器送往 Google 真正的 `/authorize`，帶著你的 Google `client_id` 和你註冊過的 `redirect_uri`。受害者的 Google session 還活著，幾個月前也同意過你的 app，所以畫面上什麼都不會出現。Google 為受害者發了一張 code，把瀏覽器送去你的 callback。
 
----
+callback 這下握著一張來自 Google 的 code，而它無從得知。參數就 `code` 和 `state` 兩個，`state` 對得上，本來就該對得上，因為這確實是你的 app 在這個瀏覽器裡啟動的那趟 flow。前面三節的防禦全部完好，只是沒有一個在回答這個問題。於是你的 client 去查它唯一有的那筆記錄，記錄說這趟 flow 屬於他的 issuer，Google 的 code 就這樣 POST 去了他的 token endpoint。
 
-## Footgun 7 — Open redirect
+他自己拿去 Google 兌換，受害者的 token 落在他手上。你的 app 連同 code 一起送過去的 client 憑證，本來就是註冊在他那裡的，所以那部分不痛不癢，除非你的 client 在多家 provider 之間共用同一組 secret，而那是你順手該去翻一下的近路。
 
-**這個 footgun 是什麼。** `redirect_uri` 是 authorization code 被送達的地方。如果 Client(或 AS)用*前綴(prefix)*、*子字串(substring)*,或任何模糊比對來接受 redirect 目標,攻擊者就能構造一個能通過檢查、卻指向他們自己控制的地方的 URL——於是 code 就落入攻擊者手裡。
+```mermaid
+sequenceDiagram
+  autonumber
+  participant U as 使用者（瀏覽器）
+  participant C as 你的 client<br/>（Google + 租戶 IdP）
+  participant E as Evil-IdP<br/>（攻擊者的租戶）
+  participant G as Google
 
-**naive 版本為什麼會被攻破。** 模糊比對永遠有辦法繞過。`startswith("https://app.example/callback")` 會被 `https://app.example/callback.evil.com` 或 `https://app.example/callback/../evil` 打敗;子字串比對會被 `https://evil.com/https://app.example/callback` 打敗;像 `...?next=evil` 這種在 query string 上加東西的手法,也能溜過天真的比對。只要檢查接受了以上任何一種,就會變成一個洩漏 code 的 open redirect。
+  U->>C: 「使用 Evil-IdP 登入」
+  Note over C: 記下：這趟 flow = Evil-IdP。<br/>state、nonce、PKCE 全都生好了
+  C->>E: 導向 Evil-IdP 的 /authorize
+  E-->>U: 再導往 Google 的 /authorize<br/>（你的 client_id、你的 redirect_uri）
+  U->>G: 已登入，也早就同意過
+  G-->>C: callback：code + state<br/>（state 相符，同一趟 flow）
+  Note over C: 這是誰的 code？<br/>callback 沒說。<br/>記錄說是 Evil-IdP
+  C->>E: POST /token（Google 的 code）
+  Note over E: 拿去 Google 兌換，<br/>收下受害者的 token
+  Note over C: RFC 9207：Google 會在 callback 上蓋 iss。<br/>CheckIssuer 拿它對 Evil-IdP，停在這裡
+```
 
-**正確版本如何防禦。** `internal/redirect` 實作了一個**完全相符(exact-match)的 allowlist**:僅僅是一個集合成員測試(set membership test),沒有別的。`Allowed(uri)` 只有在 `uri` 逐位元組(byte-for-byte)是已註冊集合的成員時才回傳 true(空字串一律拒絕)。沒有前綴邏輯、沒有 normalization、沒有子字串——套件文件直白地寫著,前綴/子字串比對「可被繞過且被禁止」。
+那格空白由 RFC 9207 填起來：Authorization Server 會在 authorization 回應上放一個 `iss`。`oidcverify.CheckIssuer(want, gotFromCallback)` 拿它跟這趟 flow 開始時的 issuer 比對，常數時間，並且在三個方向上拒絕：預期的 issuer 從來沒被設定、callback 根本沒帶 `iss`、以及兩者不符（回報 `iss mismatch: possible mix-up attack`）。`Flow.Finish` 在 `state` 比對之後立刻呼叫它，接錯線的 code 走不到 `Exchange`。
 
-> ⚠️ **誠實的限制。** 這個 allowlist 已經實作並經過 unit test,但**尚未接進 flow engine**。`internal/oauth` 目前使用固定的 loopback `redirect_uri`,並依賴 provider 自己註冊的 redirect 比對;`flow.go` 裡的套件文件直接寫明這一點,README 也把「把 allowlist 接進 flow」列為已知限制/roadmap 項目。所以這個防禦已經存在、且*在獨立情況下*被證明有效——但尚未在端到端(end-to-end)的層面被強制執行。請把它當成一個「已就緒、待採用」的元件,而不是一個正在運作的 flow 防線。
+中間那個拒絕最有意思，也附了一張帳單。沒有實作 RFC 9207 的 provider 不會送 `iss`，這個 client 就直接停住，所以新接一家 provider 時它會大聲壞給你看。另一種選擇，是一個安安靜靜留在正式環境的洞，沒有人會遇到它，直到有人動手攻擊。少了安全參數就當成停下來的理由，這個習慣可以從這個檔案抄走。
 
-**測試如何證明。** `TestAllowlist_exactMatchOnly`(`internal/redirect/redirect_test.go`)註冊一個完全相符的 URI,斷言它會被允許,然後餵進一整批近似但不同的變體——`.../callback/../evil`、`callback.evil.com`、子字串嵌入攻擊、`?next=evil` 的尾綴、scheme 互換(`https` 對 `http`),以及空字串——並斷言**每一個**都會被拒絕。
-
----
-
-## Footgun 8 — 把 M2M token 誤認為使用者登入
-
-**這個 footgun 是什麼。** Client Credentials grant 是給機器對機器(machine-to-machine, M2M)認證用的:一個服務*以自己的身分*進行認證,沒有人類、也沒有瀏覽器參與。因此它**不會發出 `id_token`**,也**不帶任何使用者身分**。這個 footgun 就是把它回傳的 access token 當成有使用者登入過。
-
-**naive 版本為什麼會被攻破。** 如果你的登入程式碼路徑把「我拿到一個 access token」等同於「有使用者認證過」,那麼一個代表*機器*、而不是人的 M2M token 就能被餵進去。裡面沒有 `sub` 可以識別使用者,所以最好的情況是你讓一個幽靈(phantom)登入了;最壞的情況是,如果你從機器範圍的 claim 硬湊出一個身分,你就把一個服務帳號和一個人類的 session 混為一談。這正是第 1 章「authorization 對 authentication」那種混淆的最具體形式。
-
-**正確版本如何防禦。** `internal/clientcreds` 讓這個錯誤*在結構上就不可能發生*,而不只是不建議。它的 `Result` 型別只有 `AccessToken`、`TokenType`、`Expiry`——**沒有 `Subject`、沒有 `IDToken`、沒有任何 claims 欄位**。回傳值裡完全沒有任何東西可以被誤認為使用者身分。這個 grant 是透過官方的 `golang.org/x/oauth2/clientcredentials` helper 執行的。就像第 1 章說的:如果根本沒有發生 authentication,程式碼就不會遞給你任何看起來像身分的東西。
-
-**測試如何證明。** `TestResult_hasNoUserIdentity`(`internal/clientcreds/attack_test.go`)用 reflection 斷言 `Result` struct 沒有暴露 `IDToken`、`Subject`、`IDTokenClaims`、`User` 裡的任何一個欄位——所以只要有人加上這樣一個欄位,這個測試就會*立刻失敗*,把這個保證鎖進型別本身。另外,`TestAttack_wrongSecretRejected` 確認當 client secret 錯誤時,這個 grant 會 fail closed。
-
----
-
-## Footgun 9 — 重放過期的 refresh token
-
-**這個 footgun 是什麼。** 實行 *refresh token 輪替(rotation)* 的 provider,每次你 refresh 時都會發回一個**新的** refresh token,並讓舊的失效。如果你的 Client 在輪替之後還繼續使用原本的 refresh token,它會失敗——更重要的是,重放一個已經被輪替掉的 refresh token,是判定 token 被竊(token theft)的一個公認訊號(一個被偷走的 token 和合法的那個同時被使用)。
-
-**naive 版本為什麼會被攻破。** 假設你的 Client 做了 refresh,卻忽略回應裡的新 refresh token,繼續留著一開始那個。下一次 refresh 時,那個 token 已經過期了——provider 會拒絕它,你的 session 就斷了。更深層的原因是:輪替機制存在的意義在於,如果攻擊者偷走一個 refresh token 並使用它,輪替會讓攻擊者或合法的 client 之中有一方,接下來會出示一個已經失效的 token,讓 provider 能夠*偵測到*這次竊取。一個死抱著舊 token 不放的 client,不但自己會斷線,還會破壞這個偵測機制。
-
-**正確版本如何防禦。** `internal/oauth` → `Flow.Refresh()` 使用 `x/oauth2` 的 `TokenSource`,它會送出 `grant_type=refresh_token`,並回傳一個 `RefreshResult`,其中 `RefreshToken` 欄位帶著**provider 實際回傳的那個值——也就是被輪替過的那一個**。文件註解明確要求呼叫端必須(MUST)持久化回傳的 `RefreshToken`,並丟棄它原本傳進去的那個。一個被輪替掉或以其他方式無效的 token,會在 `src.Token()` 這一步就失敗,方法會 fail closed。
-
-**測試如何證明。** 在 `internal/oauth/refresh_attack_test.go` 裡:`TestAttack_staleRefreshRejected` 跑一次完整的 flow,先做一次 refresh(這會把 token 輪替掉),接著用那個已經過期的原始 token 嘗試*第二次* refresh,並斷言它會被拒絕——同時證明了輪替確實發生、而且舊 token 真的死了。`TestAttack_forgedRefreshRejected` 斷言一個憑空捏造的 refresh token 會直接被拒絕。
+造出一個 mix-up 真正會留下的那種 callback：`state` 仍然相符，`iss` 卻寫著 `https://evil.example`，然後看 `Finish` 拒收它。這支測試叫 `TestAttack_issMismatchRejected`，在 `internal/oauth/attack_test.go:46`。另外兩種拒絕，issuer 沒設定和 `iss` 缺席，由 `internal/oidcverify/oidcverify_test.go:24` 的 `TestCheckIssuer` 收下。
 
 ---
 
-## 小結回顧
+## Footgun 5：id_token 偽造
 
-| # | Footgun | 防禦 | 由誰證明 |
-|---|---|---|---|
-| 1 | Callback 上的 CSRF | 無法猜測的 `state` + 常數時間比較 | `TestAttack_stateMismatchRejected`、`TestConstantTimeEqual` |
-| 2 | id_token 重放攻擊 | 逐次請求的 `nonce`,在驗證後由呼叫端檢查 | `TestAttack_replayedNonceRejected` |
-| 3 | PKCE 降級攻擊 | 只有 S256;API 裡沒有 `plain` | `TestChallengeMatchesRFC7636Vector`、`TestNewPair_challengeIsS256OfVerifier` |
-| 4 | Mix-up 攻擊 | callback `iss` 檢查(RFC 9207) | `TestAttack_issMismatchRejected` |
-| 5 | id_token 偽造 | 透過 `coreos/go-oidc` 的 JWKS 做簽章/aud/iss/exp 驗證(委派) | `TestAttack_forgedSignatureRejected`、`TestAttack_wrongAudienceRejected` |
-| 6 | 靜態儲存的 token | 原子性 `0600` 寫入,拒絕不安全的權限 | `TestSave_writes0600`、`TestLoad_refusesInsecurePerms` |
-| 7 | Open redirect | 完全相符的 allowlist — ⚠️ **已建置並測試,但尚未接進 flow** | `TestAllowlist_exactMatchOnly` |
-| 8 | 把 M2M token 誤認為使用者登入 | Client Credentials 的 `Result` 沒有身分欄位 | `TestResult_hasNoUserIdentity` |
-| 9 | 重放過期的 refresh token | 輪替:採用新 token、拒絕舊的 | `TestAttack_staleRefreshRejected`、`TestAttack_forgedRefreshRejected` |
+一個文字編輯器，一個 base64 編碼器，他要的就這些。JWT 是三段 base64url 用點串起來，中間那段是 JSON，讀它一把金鑰都不用。
 
-用 `go test ./...` 把它們全部跑一遍。第 3 章會拉遠視角看*架構*——這些套件如何組合、flow engine 位於何處,以及程式碼為什麼是這樣拆分的。
+```go
+parts := strings.Split(rawIDToken, ".")
+payload, _ := base64.RawURLEncoding.DecodeString(parts[1])
+var claims struct{ Sub, Email string }
+json.Unmarshal(payload, &claims)
+return startSession(claims.Sub)
+```
 
-**→ [第 3 章 — 架構](./03-architecture.md)**
+沒有人會坐下來決定要寫這種東西。它是意外長出來的：有人要在 log 裡塞一行使用者 email，覺得去打 userinfo endpoint 太重，就抓了一個 decode helper；六週後，session 也從同一個 helper 蓋出來，因為 claim 反正就擺在那裡。整段程式碼裡 `Verify` 這個字從頭到尾沒出現過，所以 reviewer 沒有一個「漏掉的呼叫」可以抓。
+
+這個標題下面藏了三種壞法，一種比一種難抓。
+
+最直接的那種連攻擊都沒得演：完全不驗簽章。他把 `sub` 改成你們管理員的 user ID，把那一段重新編碼回去，他就是管理員。沒有金鑰，沒有時間差，沒有密碼學。
+
+第二種，你驗了簽章，但演算法是從 header 讀來的，於是「該怎麼驗」這個決定權，你親手交給了他。`alg: none` 曾經是出貨函式庫接受的值：header 說 none，簽章那段是空的，驗證回報成功。另一個版本只要他多寫一行。provider 的 RSA 公鑰在你手上，它掛在 JWKS 上，本來就不是祕密；他把 `alg` 設成 `HS256`，拿那把公鑰當 HMAC 金鑰。照 header 分派的函式庫用你給的金鑰算 HMAC，算出來對上了，然後告訴你這份 token 有效。
+
+第三種撐得過正確的密碼學。簽章驗得滴水不漏，`aud` 沒看，你就回到第 1 章那個攻擊者面前：一份由你信任的 issuer 老實簽出來的 token，鑄給他自己的 app，轉送到你這裡。你在簽章處理上再小心也碰不到它。它需要一個屬於自己的欄位。
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant M as 攻擊者
+  participant Y as 你的 client
+  participant J as issuer 的 JWKS
+
+  Note over M: 解出 payload，把 sub<br/>改成管理員，再編碼回去
+  M->>Y: alg=none，簽章那段留空
+  Note over Y: 天真版：header 說 none，<br/>那就沒東西要檢查
+  Y-->>M: 發出管理員的 session
+  M->>Y: alg=HS256，HMAC 的金鑰用的是<br/>issuer 公開的那把 RSA 公鑰
+  Note over Y: 天真版：header 說 HS256，<br/>那就用手上這把金鑰驗
+  Y-->>M: 發出管理員的 session
+  Note over Y: 這個 repo：verifier 由 oidc.Config{ClientID} 建出來。<br/>演算法來自金鑰，不來自 header
+  Y->>J: 依 kid 取這把金鑰
+  J-->>Y: RS256 公鑰
+  Y-->>M: 拒絕
+```
+
+這一題，這個 repo 的防禦是決定不寫那段程式碼。JWKS 快取、金鑰輪替、演算法 allowlist、`kid` 挑選、常數時間的簽章比對，這五個地方全都能讓你在修掉一個舊漏洞的同時引進一個新的。`cmd/oauthclient/main.go` 用 `coreos/go-oidc` 造出 `provider.Verifier(&oidc.Config{ClientID: clientID})`，交給 `Flow.Finish`，後者呼叫 `verifier.Verify(ctx, rawID)`，錯誤原樣往上回。簽章、`iss`、`aud`、`exp` 全部掉進同一個分支，後面的程式一行都不會跑。
+
+verifier 造在呼叫端而不是造在 flow 引擎裡面，是一次刻意的取捨，`Finish` 的 doc comment 寫明了：它讓出一點封裝性，換到的是注入 verifier 的能力，而少了這個能力，下面兩支測試根本存在不了。`internal/oidcverify` 的 package doc 畫的是同一條線。token 本身有沒有效，函式庫說了算；它屬不屬於這一次請求，呼叫端說了算。這條分界就是 `oidcverify` 裡剛好只有兩個函式的原因。
+
+證明留給兩支測試。`internal/oauth/attack_test.go:66` 的 `TestAttack_forgedSignatureRejected` 現生一把 RSA 金鑰，簽出一份 `id_token`，裡面 issuer 正確、audience 正確、連這趟真實請求的 `nonce` 都是對的，接著把 provider 貨真價實的 `kid`（`mock-key-1`）蓋進 header，好讓 verifier 查得到一把存在的金鑰。那份 token 每一處都對，只差他弄不到的那一樣，而 `verifier.Verify` 退了它。`TestAttack_wrongAudienceRejected`（`internal/oauth/attack_test.go:95`）反過來走：mock provider 用自己的金鑰簽一份完全有效的 token，收件人寫 `"a-different-client"`，audience 檢查把它丟出去。兩邊的斷言都跑在真正的 `coreos/go-oidc` verifier 上，setup 裡沒有任何一處 stub。
+
+---
+
+## Footgun 6：躺在磁碟上的 token
+
+假設前面每一項檢查都過了。flow 乾淨，`id_token` 驗過，而你手上握著一張要多少 access token 就給多少的 refresh token，你用 `os.WriteFile(path, b, 0644)` 把它寫出去，好讓下一次執行撿得到。
+
+這台機器上其他每一個帳號都讀得到那個檔案。備份代理也讀得到，log 收集器也是，還有那個很貼心地把工作目錄一起附上的 crash reporter。
+
+走 `internal/tokenstore` 存檔會繞遠路：先在同一個目錄開一個暫存檔，明確 `Chmod(0o600)`，以防 umask 有它自己的意見，再 rename 換到正式位置。結果永遠是 `0600`，即使目標檔案原本就存在、權限還比較鬆。中途崩潰的話，你拿到的是舊檔案或新檔案，中間沒有寫到一半的狀態。`Load` 往另一個方向查，`perm&0o077 != 0` 的檔案它一律不讀，並且把看到的權限模式回報出來。
+
+它自己的 doc comment 標出了這一切的天花板：正式環境更強的答案是作業系統的 keychain，而 `0600` 檔案是為了一個要在三種作業系統上、什麼都不必安裝就跑得一模一樣的 demo，所做的一次有記錄在案的取捨。
+
+`TestSave_overwritesPreexistingLoosePermsTo0600`（`internal/tokenstore/tokenstore_test.go:52`）先擺一個 `0644` 的檔案在那裡，讓 `Save` 寫過去，再量出 `0600`，於是你知道 rename 這條路徑會修好一個已經外洩的檔案，而非承接它的權限。反過來，一個好好的檔案被 chmod 成 `0644`，`Load` 就會回錯誤而不是讀它（`TestLoad_refusesInsecurePerms`，同一個檔案，第 37 行）。
+
+---
+
+## Footgun 7：Open redirect
+
+這一個通常從 `strings.HasPrefix` 開始。
+
+```go
+if !strings.HasPrefix(uri, "https://app.example/callback") {
+	return errBadRedirect
+}
+```
+
+`https://app.example/callback.evil.com` 滿足它。`https://app.example/callback/../evil` 也滿足。改成子字串比對，換 `https://evil.com/?u=https://app.example/callback` 走進來。每一條模糊規則都有一個 URL 回應得了它，而那個 URL 會落在別的地方；找出來的獎品，是一張送到攻擊者手上的 authorization code。
+
+`internal/redirect` 做集合成員判定，然後就沒了。`Allowed(uri)` 只在 `uri` 逐 byte 是已註冊集合的成員時回傳 true，空字串永遠是 false，沒有前綴邏輯、沒有正規化、也沒有解析結果可以吵。它的 doc comment 直接把前綴與子字串比對稱作「可被繞過，且被禁止」。
+
+> ⚠️ **誠實的限制。** 這份 allowlist 已經寫好，也有 unit test。它還沒接進 flow 引擎。`internal/oauth` 用的是固定的 loopback `redirect_uri`，靠 provider 自己註冊的 redirect 比對，`flow.go` 開頭的 package doc 白紙黑字寫著這件事，README 也把它列為已知限制。請把它讀成一個「隨時可以採用」的元件，而不是一道現在正站在那裡的防線。
+
+註冊一個 URI，確認它被允許，然後六個差一點點的變體逐一撞上來：`../evil` 的路徑穿越、`callback.evil.com` 的後綴、子字串嵌入、`?next=evil` 的尾綴、把 `http` 換成 `https`，還有空字串。每一個都被拒絕（`TestAllowlist_exactMatchOnly`，`internal/redirect/redirect_test.go:5`）。
+
+---
+
+## Footgun 8：把 M2M token 當成使用者登入
+
+測試全綠，上線半年，沒有任何事故回報。互動式登入那條路是第 1 章那個正確版本，`state`、`nonce`、PKCE、驗過的 `id_token` 一應俱全，而且從上線第一天就是對的。壞掉的是第二條路，後來才加的，加的人當時並不是在做登入。
+
+它是怎麼長到那裡去的？
+
+你的 API 支援服務帳號，所以某個合作夥伴的後端握著一組 `client_id` 和 `client_secret`，對著你的使用者登入時用的同一台 Authorization Server 跑 Client Credentials grant。這裡沒有一步是錯的。那次交換為什麼不給 `id_token`，第 1 章結尾講過了；這裡要緊的是它照樣會給一張 access token，而同一個 issuer 發的 access token，長相全都一樣。
+
+然後 mobile 團隊需要一個 session endpoint。他們把一張 access token POST 到 `/session`，後端拿去 introspect，答案裡有一個 `sub`，handler 就用那個 `sub` 蓋出 session。拿真的使用者一試就通，於是上線。
+
+合作夥伴那張服務用的 token，是同一個 issuer 發的、有效的 access token。把它 POST 到 `/session`。不少 provider 會在 client-credentials token 的 `sub` 裡放 client 識別碼，所以 introspection 回答的是 `svc-partner-batch` 這類東西，你的 handler 為它開了一個 session，而你的 session 層授予的每一項權限，現在都歸一個「被開通成每晚批次讀取所有租戶資料」的主體所有。誰握著那組 client secret，一台 CI runner、一個設定檔 repo、一個燒進 image 的環境變數，誰就想鑄這張 token 就鑄。從頭到尾沒有使用者同意過，而 session 層看不出來。
+
+`internal/clientcreds` 修不了那個 `/session` handler，它在另一個服務裡，寫的人沒讀過這個 package。它能做的只有一件事：拒絕成為身分的來源。它的 `Result` 長什麼樣，第 1 章展示過了；把型別做成那樣的理由，是它不會留下任何原料。doc comment 裡的一句警告，正好是那個趕著接 endpoint 的人會跳過的東西。
+
+代價落在正當的那個情境上，抄這個型別之前你該先看到它。一個有正當理由想知道「是哪台機器在呼叫」的呼叫端，同樣從 `Result` 裡拿不到東西，只能改去打 introspection 或讀 token 自己的 claim。讓有用的那條路稍微不方便，換到的是危險的那條路構不著。
+
+守著這條路的，是一個不存在的欄位。沒有程式碼在跑，沒有東西可以被設錯，而這個保證會一路成立到某個人趕時間加上一個方便欄位為止。所以這片空白上壓了一支測試。
+
+要斷言一個欄位不存在，用的是 reflection：走過整個 struct，只要 `IDToken`、`Subject`、`IDTokenClaims` 或 `User` 之中任何一個冒出來就判失敗。那支測試是 `TestResult_hasNoUserIdentity`，`internal/clientcreds/attack_test.go:36`。一支關於型別形狀的測試，會在「加上那個欄位」的那支 pull request 上就炸開，比它會造成的事故早好幾個月。同一個檔案往前，第 13 行那支 `TestAttack_wrongSecretRejected` 顧的是這個 grant 的另一半：`client_secret` 錯了就 fail closed。
+
+---
+
+## Footgun 9：重用被輪替掉的 refresh token
+
+bug 回報說使用者大約一小時後會被登出。refresh 第一次會成功，之後就再也不會，而且本機重現不出來，因為本機那台 provider 不做輪替。
+
+```go
+res, err := flow.Refresh(ctx, saved.RefreshToken)
+if err != nil {
+	return err
+}
+saved.AccessToken = res.AccessToken // 其他什麼都沒存
+```
+
+往好處讀，這段沒錯。你想要一張新的 access token，你要了，你拿到了，你存起來。回應裡同時還帶了一張新的 refresh token，被你丟掉了，而 provider 有做輪替：每一次 refresh 都鑄一張替代品，並讓剛才那張作廢。你的第二次 refresh 遞出去的是一具屍體。
+
+這是看得見的那一半，也是無害的那一半。輪替存在的理由，是讓 provider 偵測得到竊取。一張被偷的 refresh token 如果跟合法的那張同時在用，後動手那一方遞出的，就是一張已經被輪替掉的 token，provider 看到一次它沒預期的重放，而慣例的反應是把那個使用者的整個 token family 撤掉。一個死抱著原始 token 不放的 client，每一次 refresh、每一個使用者、永遠，都在製造這個訊號。
+
+順著往下走。要嘛 provider 的警報被你的流量淹掉，被人調成忽略，那真正的竊取就不會有人發現；要嘛警報照設計運作，你的使用者被一個運作正常的防禦登出。表面上是登出 bug，底下是一個壞掉的偵測器。
+
+`Flow.Refresh` 用你傳進去的那張 token 造一個 `oauth2.TokenSource`，呼叫 `src.Token()`，回傳一個 `RefreshResult`，裡面帶著回來的那張 `RefreshToken`。那個型別的 doc comment 用祈使句寫下義務：呼叫端 **MUST** 存下回傳的 token，並丟掉自己遞進去的那張。一張過期或憑空捏造的 token 會在 `src.Token()` 這一步失敗，錯誤原樣回傳，不會退回上一個值。
+
+好好採用輪替，自己也有一張帳單，而它會在你跑起第二個 replica 的那天送到。兩邊讀到同一張存下的 refresh token，兩邊都去 refresh，第二個遞出的是第一個已經輪替掉的那張，在 provider 眼裡跟竊取分不出來。一開始就決定哪個 process 擁有 refresh 這件事；等第一場撤銷風暴之後才補上一把鎖，是更糟的起點。
+
+跑一趟完整的 flow，refresh 一次讓 mock provider 把原始 token 輪替掉，再拿同一張原始 token refresh 第二次，斷言它被拒絕：`TestAttack_staleRefreshRejected`（`internal/oauth/refresh_attack_test.go:11`）。一組斷言同時證明了輪替真的發生，以及舊 token 真的死了。`TestAttack_forgedRefreshRejected`（`internal/oauth/refresh_attack_test.go:44`）送出 `"totally-made-up-refresh-token"`，斷言它被回絕；`TestRefresh_rotatesAndReturnsNewTokens`（`internal/oauth/refresh_test.go:10`）從另一側守住 happy path。
+
+---
+
+九個洞，上面每一道防禦都住在一個只有單一職責的小 package 裡；第 3 章把這些 package 並排攤開，說明為什麼只有 flow 引擎被允許一次認得其中不只一個。
+
+**→ [第 3 章：架構](./03-architecture.md)**
 
 ---
 
