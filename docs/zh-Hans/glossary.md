@@ -1,57 +1,77 @@
 <!-- nav -->
 [English](../en/glossary.md) · **简体中文** · [繁體中文](../zh-Hant/glossary.md)
-[« 03-architecture](./03-architecture.md) · [index](../README.md) · —
+[« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
 
-# 术语表（Glossary）
+# 词汇表
 
-这里给出本项目文档中所有术语的一句话教学式定义。如果某个术语单独看起来有点抽象，
-[第 1 章](./01-concepts.md)或[第 2 章](./02-footguns.md)里会有更深入的讲解（并在相关的地方说明它防御的是哪种攻击）——这一页只是快速查阅用，不能替代通读正文。
+这几章用到的每个名词，照这个项目用它的意思解释。每一条先给白话的意思，再给你会在意它的理由，而那个理由多半是[第 1 章](./01-concepts.md)里的某项检查，或[第 2 章](./02-footguns.md)里的某个 footgun。
+
+---
+
+**Access token（访问权杖）**：client 拿去给 API 看、API 就把数据交出来的那串字，像一张不记名的入场票。它带的是权限，没有身分，而第 1 章的开场就是有人想从这里读出一次登录。
+
+**Authentication（认证）**：证明一个人是谁，出入境查验护照做的就是这件事。OAuth 自己从来不回答这个问题，OIDC 每一块零件的存在，都是因为总得有东西来回答。
+
+**Authorization（授权）**：批准一件明确的事，过程中完全不必弄清楚提出要求的是谁。悠游卡就是这样运作的，access token 也是，所以两者都顶不了一次登录。
+
+**Authorization code（授权码）**：用户按下同意之后，Authorization Server 丢到你 callback 网址上的一个短命、只能用一次的值。你拿它走一次服务器对服务器的直接调用去换 token，所以 token 从不经过浏览器历史纪录或 `Referer` 标头。
+
+**Authorization Code flow（授权码流程）**：一个 app 代表已登录的人类行事时，OAuth 给的那份五步配方，也是这个 repo 实作的那一种。重导向、登录、code 回来、兑换、调用 API，第 1 章每一道防御各补这串顺序里的一个洞。
+
+**Authorization Server（授权服务器，AS）**：本来就保管着用户密码、负责核对、也负责发 token 的那一方。`internal/mockidp` 在本机扮演它，`internal/provider` 把同一个 client 指向 Google，密码从头到尾不会抵达这份代码。
+
+**Back channel（后端信道）**：服务器对服务器的直接请求，浏览器看不到。兑换 code 就发生在这里，而这是 flow 的第 3 步和第 4 步当初没有被并成一步的全部理由。
+
+**Bearer（持有即有效）**：形容一种凭证，谁握着它就对谁有效，没有人会追问它是怎么到你手上的。access token 就是这种凭证，所以一张被偷走的立刻就能用，而 Resource Server 没有办法察觉。
+
+**Client（客户端）**：OAuth 对「代表用户请求访问权的那个 app」的称呼，也就是这个 repo 里的代码。它从不碰用户的密码，所以它可能出的每一个错，都是某项检查跑了或没跑。
+
+**Client Credentials grant**：机器对机器的 OAuth，app 以自己的身分认证，没有用户、没有浏览器、没有同意画面。没有人被认证过，所以不会有 `id_token` 回来，而 `clientcreds.Result` 上也没有 `Subject` 字段可以让谁误认成一个。
+
+**Confidential client（机密客户端）**：跑在用户查看不到的地方，所以握得住 `client_secret`，也拿得出它来证明自己。`go run ./cmd/oauthclient -mode m2m` 就是这种 client，你出货到用户设备上的 app 则不是。
+
+**Footgun**：读起来合理、编得过、跑起来不出错，然后就是不安全的代码。OAuth 这种地方多到不寻常，因为规格把太多检查留给调用端，而漏掉一个，在有人动手之前不花你一毛钱。
+
+**Front channel（前端信道）**：所有经过用户浏览器的东西，也就是重导向和网址。有扩展、有代理服务器、或摸得到历史记录文件的人都读得到它，有时候还改得动，而 footgun 3 那个降级要的就只有这些。
+
+**id_token**：一份签过名的文件，写明刚刚完成认证的是谁，也是 OIDC 加在 OAuth 上唯一的那样东西。签章、`iss`、`aud`、`exp`、`nonce` 全部检查完才可以读它，跳过 `aud` 等于收下一份铸给别的 app 的 token。
+
+**JWKS（JSON Web Key Set）**：公开发布、通过 HTTP 取得的一组公钥，让任何人都验得了 Authorization Server 做出来的签章。mock provider 在 `/jwks` 提供自己的那一份，所以这些测试里被退掉的伪造，是被真的密码学退掉的。
+
+**JWT（JSON Web Token）**：签过名的 JSON，手上有签发者公钥的人就看得出它是谁发的、以及签完之后没有人动过它。`id_token` 是一份 JWT，access token 也可能是，而读得动跟信得过是两件事。
+
+**Mix-up attack（mix-up 攻击）**：把从一台 Authorization Server 拿到的 code，送去另一台的 token endpoint，前提是攻击者先把你信任的两家 provider 之间的线接错了。RFC 9207 让 AS 在 callback 上盖一个 `iss`，`CheckIssuer` 负责比对它。
+
+**nonce**：你的 client 为单独一次登录尝试发明、并且预期会出现在验过的 `id_token` 里的一个猜不到的值。重放的 token 带的是比较旧的那一个，过不了关，而 `CheckNonce` 把任一边的空值都判成失败。
+
+**OAuth 2.0**：RFC 6749 以及它周边那一系列规格，讲的是怎么让一个 app 代替你行事，而且从头到尾看不到你的密码。它发的是权限，对身分一个字都不保证，那个空缺就是 OIDC 被写出来要填的。
+
+**OIDC（OpenID Connect）**：叠在 OAuth 2.0 上面的身分层，用 `id_token` 交出一个「刚刚完成认证的是谁」的可查证答案。别把那个答案跟 access token 搞混，这整个项目讲的就是这件事。
+
+**PKCE（Proof Key for Code Exchange，RFC 7636）**：code 兑换会被绑到一个秘密上，而那个秘密只有启动这趟 flow 的 app 知道。一张被偷走的 code 因此单独拿在手上没有用，而 `internal/pkce` 没有任何构造函数生得出比较弱的 `plain` pair。
+
+**Public client（公开客户端）**：藏不住秘密的那一种，因为任何人都能反编译 binary 或读 JavaScript。它拿一个本来就不算秘密的 `client_id` 认证，于是把兑换绑到它身上的就只剩 PKCE。
+
+**redirect_uri（重导向网址）**：你的 client 自己那个、向 provider 注册过的网址，浏览器带着 code 回到这里。把这个 callback 导去别处就等于在收集 code，`internal/redirect` 守的是这件事，只是目前还没有非测试文件 import 它。
+
+**refresh token（更新权杖）**：旧的 access token 过期之后，你拿去换一张新的的东西，过程中不必再把用户拖去登录一次。`RefreshResult` 的 doc comment 告诉调用端：MUST 存下回传的那张，并且丢掉自己送出去的那张。
+
+**Relying party（依赖方）**：Client 的另一个名字，话题落在身分而非访问权的时候用它。它依赖 Authorization Server 的 `id_token` 来知道用户是谁，自己不去核对密码。
+
+**Resource Owner（资源拥有者）**：几乎每一趟 flow 里都是你，那个拥有数据、决定谁碰得到的人类。Client Credentials grant 里根本没有 Resource Owner，这正好是它不回传 `id_token` 的原因。
+
+**Resource Server（资源服务器）**：存着受保护数据的 API，收下一张 token，然后把这张 token 允许的东西给出去。它从不重新确认拿着那张 token 的是谁，一张被偷走的 access token 值得偷的原因就在这里。
+
+**S256**：PKCE 的哈希方法，challenge 是 `BASE64URL(SHA256(code_verifier))`。RFC 9700 说 client SHOULD 用它，server MUST 拿收到的 verifier 去对记录下来的 challenge 与 method 比对，而它没有禁掉 `plain`。
+
+**scope（授权范围）**：这是 client 正在请求的访问权范围，在重导向里写成一份清单送出，例如 `openid email`。它让委派出去的访问权有边界，换掉了把密码交给别人之后那种全有或全无。
+
+**state**：重导向之前由你的 client 生出来的一串随机 byte，等 callback 抵达时逐 byte 比对。把一次 callback 绑回启动这趟 flow 的那个浏览器，靠的只有它，而 `x/oauth2` 会替你带上一个，却从不比对。
+
+**Token rotation（权杖轮替）**：每次 refresh 都发一张新的 refresh token，并且把旧的杀掉。这里的 mock provider 做的正是这件事，所以一个抱着原始 token 不放的 client，在 provider 眼里就像小偷在重放一张偷来的。
 
 ---
 
-**Access token（访问令牌）** —— Client 用来调用 Resource Server 的凭证。它回答的是"持有者是否可以访问资源 X？"，而**不是**"持有者是谁？"——它是一种 **bearer**（不记名）凭证（谁拿着它谁就能用，就像电影票一样），对 Client 来说通常是不透明的，即便碰巧是可读的，也**不能**当作身份证明。
-
-**Authorization code（授权码）** —— 用户登录并同意授权后，Authorization Server 回传给 Client 的 `redirect_uri` 的、一次性且短期有效的值。它本身不是令牌——而是一张"提货单"，Client 要拿它去 `/token` 端点、通过后端信道兑换成真正的令牌，这样有价值的令牌就永远不会经过更容易泄露的前端信道（浏览器网址栏、历史记录、`Referer` 请求头）。
-
-**Authorization Server（认证服务器，简称 AS）** —— 负责认证 Resource Owner 并签发令牌的可信第三方。用酒店做类比，它就是前台：核实你的身份证，并为门卡编程。本项目的 `internal/mockidp` 包在本地测试中扮演这个角色；`internal/provider` 可以让同一个 Client 指向真实的 AS（Google）。
-
-**Client（客户端）** —— 代表 Resource Owner 请求访问权限的第三方应用。它永远看不到用户的密码——只会从 Authorization Server 拿到一个令牌。本仓库里的代码本身就是这个 Client（在讨论其 OIDC/身份相关角色时，也叫 "relying party"）。
-
-**Confidential vs. public client（机密客户端 vs. 公开客户端）** —— **机密客户端**能够安全地保存一个密钥（`client_secret`），因为它运行在用户无法查看内部的服务器上——本项目中 Client Credentials 授权模式（`internal/clientcreds`）就是用这种密钥认证的机密客户端。**公开客户端**无法保守秘密（比如手机 App 或 SPA，任何人都能反编译二进制文件或读取 JS 源码），所以它必须依赖 PKCE 而不是 client secret 来保护授权码交换过程。
-
-**Client Credentials grant（客户端凭证授权模式）** —— 面向机器对机器调用场景的 OAuth 授权模式：没有用户、没有浏览器、没有同意界面。Client 直接用自己的凭证认证，并为自己获取一个 access token。因为这个场景里根本没有用户，所以也就没有 `id_token`——本项目 `internal/clientcreds.Result` 类型在结构上就没有 `Subject` 或 `IDToken` 字段，从根本上杜绝了误把它当成一次登录来读取的可能。
-
-**id_token** —— OIDC 在 OAuth 基础上新增的 JWT，专门用来回答"刚才是谁完成了认证？"这个问题。和 access token 不同，它是设计给 Client 读取的；在验证了它的签名和各项声明（`iss`、`aud`、`exp`、`nonce`）之后，Client 就可以信任其中的 `sub` 声明作为用户身份。这正是 OIDC 存在的全部意义。
-
-**JWKS（JSON Web Key Set，JSON Web 密钥集）** —— Authorization Server 公开发布的一组公钥（本项目的 mock AS 在 `/jwks` 端点提供），任何持有 `id_token` 的人都可以据此获取匹配的公钥并验证签名。本项目把 JWKS 的获取和签名验证都委托给了 `coreos/go-oidc`，而不是自己手写实现。
-
-**JWT（JSON Web Token）** —— 一段经过加密签名的 JSON 数据，任何拥有签发者公钥的人都可以验证是谁签发的、内容是否被篡改过。`id_token` 就是一个 JWT；access token *也可能*是 JWT，但 Client 绝不应该因此就以对待已验证 `id_token` 的方式去信任它的内容。
-
-**Mix-up attack（混淆攻击）** —— 一种针对同时对接多个 Authorization Server 的 Client 的攻击：攻击者诱使 Client 把从 AS-A 拿到的授权码发送给 AS-B 的 token 端点（或者反过来），把 Client 信任的两个提供方之间的线路搞混。防御方法是在对授权码做任何操作之前，先按照 RFC 9207 检查回调中的 `iss`（issuer，签发者）参数。
-
-**nonce（随机数）** —— Client 在每次登录尝试时生成的一个随机、不可猜测的值，会在最初的重定向中发送出去，之后应该能在经过验证的 `id_token` 里原样找回来。它唯一的作用就是阻止重放攻击：一个被截获的、来自*上一次*登录、本身完全有效的 `id_token`，携带的是*旧的* nonce，所以把它重放进一次新的流程里就会验证失败。
-
-**OIDC（OpenID Connect）** —— 构建在 OAuth 2.0 之上的一层薄薄的身份层。OAuth 只负责授予访问权限，而 OIDC 通过 `id_token` 加上了一个可验证的"你是谁"的答案。本项目最核心的一课，就是不要把这两者混为一谈。
-
-**OAuth 2.0** —— **委托授权（delegated authorization）**的标准：让一个应用在不接触你密码的情况下，获得对你资源的有限、可撤销的访问权限。它本身不对身份做任何保证——那是 OIDC 补上的部分。
-
-**PKCE（Proof Key for Code Exchange，RFC 7636，读作 "pixy"）** —— 一种防御手段，把授权码交换过程和一个只有发起该流程的 Client 才知道的密钥绑定在一起，这样即便授权码被盗，单独拿到手也没用。**S256** 是必须使用的哈希方法（`code_challenge = BASE64URL(SHA256(code_verifier))`）；RFC 中的 `plain` 方法（challenge 等于未经哈希的 verifier）是一种会让整个防护失效的降级方案，本项目的 `internal/pkce` 甚至都没有把它作为一个可选项暴露出来。
-
-**redirect_uri（重定向 URI）** —— Authorization Server 把用户浏览器连同授权码一起送回去的 Client 网址。它之所以安全攸关，是因为授权码正是落在这里；攻击者如果能把这个回调重定向到别处，就能窃取授权码。本项目在 `internal/redirect` 里实现了一个精确匹配的白名单——README 里也如实标注了：该白名单已经实现并有单元测试，但*尚未接入*到 flow engine 中。
-
-**refresh token（刷新令牌）** —— 一种生命周期更长的令牌，用来在不需要用户重新走一遍登录流程的情况下换取一个新的 access token。本项目在刷新时采用的是下面的**令牌轮换（token rotation）**机制，而不是无限期地重复使用同一个 refresh token。
-
-**Relying party（依赖方）** —— OIDC 语境下对 Client 的专门称呼，强调它在*身份*层面扮演的角色：它"依赖"Authorization Server 的 `id_token` 来知道用户是谁，而不是自己去认证用户。
-
-**Resource Owner（资源所有者）** —— 拥有受保护数据、并且能够授权访问这些数据的那个人。用酒店做类比，就是住客。通常是"你"——但也不总是：Client Credentials 授权模式里根本没有 Resource Owner，这也正是它没有 `id_token` 的原因。
-
-**Resource Server（资源服务器）** —— 持有受保护数据、接受令牌并对外提供资源的服务器。用酒店做类比，它是房门锁：它检查门卡，但不会再去核实拿门卡的人到底是谁——这正是为什么被盗的 access token 会很危险。
-
-**scope（授权范围）** —— Client 在最初的重定向中发送给 Authorization Server 的一组具体权限请求（例如 `openid email`）。这正是 OAuth 实现*有限*访问、而不是像共享密码那样"全有或全无"访问的方式。
-
-**state（状态值）** —— Client 在重定向之前生成的一个不可猜测的随机值，会在流程第一步中发送出去，并在回调返回时核对是否精确匹配。它的作用是阻止针对回调的 CSRF 攻击：如果没有它，攻击者就能诱使你的浏览器在*你的* Client 会话里，完成*他们自己*的登录流程。
-
-**Token rotation（令牌轮换）** —— 每次使用 refresh token 时，Authorization Server 都会签发一个*新的* refresh token，旧的那个随即作废——绝不重复使用。本项目的 mock AS 和 `internal/oauth.Refresh` 就是这样实现的，所以一个已经被用过一次、现在已经过期的 refresh token，如果之后被重放，会被拒绝。
-
----
-[« 03-architecture](./03-architecture.md) · [index](../README.md) · —
+<!-- nav -->
+[English](../en/glossary.md) · **简体中文** · [繁體中文](../zh-Hant/glossary.md)
+[« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —

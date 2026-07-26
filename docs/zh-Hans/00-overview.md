@@ -1,65 +1,64 @@
 <!-- nav -->
 [English](../en/00-overview.md) · **简体中文** · [繁體中文](../zh-Hant/00-overview.md)
-— · [index](../README.md) · [01-concepts »](./01-concepts.md)
+— · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
 
-# 第 0 章 — 概述
+# 第 0 章：先把它跑起来
 
-## 1. 这是什么
-
-`oidc-footguns` 是一个用 Go 编写的、**默认即安全（correct-by-default）的 OAuth 2.0 / OIDC 客户端**（在 OAuth 术语里叫 "relying party"，依赖方）。这里的"客户端"指的是想要让用户登录、或代表用户执行操作的那个应用程序——不是浏览器,也不是身份提供方（identity provider）。具体来说,它会针对一个**内置的 mock provider**（`internal/mockidp`，与主程序运行在同一进程中）,完整跑通一遍**带 PKCE 的 Authorization Code flow（授权码流程）**。最后这一点很重要,直接决定了你要怎么用这个仓库：不需要向任何外部身份提供方注册,不需要申请 client ID,也不需要在任何地方配置 redirect_uri。把仓库克隆下来,跑一条命令,你就能在自己的机器上,完整看到一次真实的（虽然是 mock 的）授权码交换过程。
+OAuth 很难用读的学会。消息在四个角色之间来回传，其中有一半躲在你根本看不到的浏览器重导向里，而真正会出事的那些错误，一行错误消息都不会给你。所以先别读，在自己的机器上看一次：
 
 ```bash
 go run ./cmd/oauthclient
 ```
 
-这一条命令会启动 mock provider、跑完整个流程、验证拿回来的 id_token 的签名,并把最终拿到的 token 保存到 `demo.tokens.json`,文件权限被锁定为 `0600`——同时会把每一步都打印到终端,其中的敏感信息会被打码。仓库里还有一个 Client Credentials（机器对机器,machine-to-machine）模式；至于这个模式为什么故意不返回任何用户身份信息,详见第 2 章。
+前置作业就这些，没了。不用开账号，不用去哪个云端主控台申请 client ID，不用把 redirect URI 登记给谁，也没有设置要调。身分提供者就装在这个 repo 里（`internal/mockidp`），跟 client 跑在同一个行程。它每次启动都生一把新的 RSA 密钥来签 token，也照真 provider 的做法把 JWKS 公开出来，所以你接下来看到的验证，是拿真签章做的真验证。
 
-这个仓库的重点不是"这是一个库,你自己接进去用"。而是"一个*正确*的 OAuth/OIDC 客户端,逐行长什么样——包括它专门设计来避免踩的那些坑"。
+那几秒钟里，这个指令做了这些事。它先把 provider 起起来，在一个随机的 loopback port 上开好 callback 监听，把 flow 需要的值都生出来，然后把你的浏览器送去 provider 的 `/authorize`。provider 收到就直接导回来，所以你唯一会看到的那个分页，内容是叫你把它关掉。接着 client 拿 authorization code 去换 token，验证换回来的 `id_token`，再把结果写进磁盘。每一步都边跑边印，秘密只留头四码跟末四码：
 
-## 2. 这份指南写给谁看
+```text
+→ mock OIDC provider at http://127.0.0.1:53178
+→ generated state=kZ9x…4Qw2 nonce=7fTb…u1Kd pkce_verifier=Mn3p…zR7a (S256)
+→ opening browser to authorize…
+→ callback received: code=code…9bQ1 state=kZ9x…4Qw2 iss=http://127.0.0.1:53178
+→ flow OK. subject=user-123 access_token=acce…Xm2v
+→ tokens saved 0600 to demo.tokens.json
+```
 
-你会写代码,但从来没有亲手实现过 OAuth 或 OIDC 流程——你可能点过上千次"使用 Google 登录",但从来没有从客户端这一侧构建过那个按钮背后的逻辑。像 `state`、PKCE、`nonce`、`id_token` 这些概念,你大概见过这些名词,但说不清楚它们各自解决了什么问题。
+六行。这就是一趟完整的 Authorization Code flow 加 PKCE，从头到尾对着一台真的（虽然是 mock 的）authorization server 跑完。最后那一行做的事比它印出来的多。`demo.tokens.json` 是用 `0600` 权限原子性写进去的，而写它的那个 package 拒绝**读取**任何权限比这更松的 token 文件。跑一次 demo，不会在你的工作目录留下一份全世界都读得到的秘密，也不会默默相信它在那里捡到的一份。
 
-**如果上面这些术语对你来说还比较陌生,不要从这一章开始——先去看[第 1 章 — 核心概念](./01-concepts.md)。** 那一章会从每个概念要解决的具体问题出发,把 OAuth 和 OIDC 一步步搭建起来,不假设你有任何预备知识。本概述默认你会先读完那一章（或者已经掌握其中内容）,再进入 footgun（自伤设计,详见下节）本身。
+这跟安全还不是同一件事。`0600` 的文件终究是躺在磁盘上的明文秘密，`internal/tokenstore` 自己的 doc comment 就写了：正式环境该放进操作系统的 keychain，而那目前还在 roadmap 上。这个 repo 里凡是防御已经写好、但还没接进实际 flow 的，这份文件都会直说，不拿来充数。
 
-## 3. footgun 教学方法
+如果你按过上千次「使用 Google 登录」，却从来没动手做过那颗按钮的另一端，这份指南就是写给你的。用 OAuth 自己的词汇讲，你刚刚跑起来的东西叫 **client**，也叫 relying party：想让用户登录、或代表用户行事的那个应用程序。它不是浏览器，也不是身分提供者。这里没有任何东西是要给你当套件 import 的。它就是一份完整、默认即正确的 Go client，小到可以一行一行读完，而这份文件存在的理由，是讲清楚每一行为什么在那里。
 
-"footgun"指的是 API 或协议本身*允许*你搬起石头砸自己脚的那种设计——代码看起来合理、运行时不报错,却在悄悄地不安全。OAuth 和 OIDC 在这方面格外丰富,因为协议里有好几个地方,一旦漏掉某个检查,客户端在每一次手动测试里都会表现得完美无缺,只有在真正被攻击时才会出问题。
+跑一次只会让你看到协定长什么形状，不会告诉你哪几行是承重的。挑一行来看。
 
-本项目对下表中的每一项防御,都用同一套三段式结构来讲解:
+`internal/oauth` 里某个地方，client 在重导向之前生了一个随机的 `state`，等 callback 回来时再拿它跟收到的值比对。把那个比对删掉。重跑一次 demo。它照样会动。浏览器打开，code 收到，session 开好，红字一个都没有。
 
-1. **朴素实现会被攻破。** 我们会展示如果你从没见过这个仓库,大概率会写出的那种代码——省略了某个检查的版本——并具体说明攻击者会如何利用这个缺失。
-2. **修复。** 我们会展示本仓库实际交付的防御措施,以及它为什么恰好补上了那个漏洞,而且仅此而已（不多不少）。
-3. **有测试为证。** 我们会指向那个专门攻击已修复代码、并断言攻击会被拒绝的对抗性测试——这样"这里已经防住了"这句话就不是 README 里的一句注释,而是一条你自己就能跑起来的、会通过的测试。
+现在看攻击者怎么用这件事。他拿自己的账号，对你的 app 发起一次货真价实的登录，一路走到手上握着一张有效的 authorization code，然后停住，不去兑换。他改成让你的浏览器去打你的 callback 网址，并且带着他那张 code。你随手逛到的任何一页里塞一个 `<img>` 标签，就足够办到。
 
-这些证明都在 `internal/oauth/attack_test.go` 里。它测试的不是正常路径（happy path）——别处的端到端测试负责这个——它存在的唯一目的就是攻击：依次给流程喂入被篡改的 `state`、一个 mix-up 的 issuer（发行方混淆攻击）、一个伪造的 token 签名、一个被重放的 `nonce`,以及一个错误的 audience（受众）,并断言每一种攻击都被**拒绝**。第 2 章会逐一走过这些 footgun,分别指出朴素代码长什么样、修复长什么样、以及证明修复有效的具体测试是哪一条。
+你的 client 看到一个格式完好的 callback，把 code 换掉，发给你一个绑着他账号的 session。你现在的身分是他。从这一刻起，你存进去的每一组卡号、每一个文件、每一则私人笔记，都落在一个他登得进去、可以慢慢翻的地方。登录是成功的。难就难在这里。
+
+挡住他的，就是你刚刚删掉的那个比对。那 256 bit 的乱数是为你这个浏览器的这趟 flow 生的，而且从来没离开过它，他猜不到；所以他伪造的 callback 带着错的 `state` 进来，`Flow.Finish` 在还没碰到那张 code 之前，就用 `state mismatch: possible CSRF` 把它挡掉。这个比对跑的是常数时间，他也没办法一个 byte 一个 byte 慢慢试出来。
+
+第三拍，让上面那句话站得住的那一拍。`internal/oauth/attack_test.go` 里一条 happy path 都没有，正常路径由另一支端到端测试负责。这个文件存在的目的就是攻击。它发出一次真正的 authorization request，把回来的 `state` 覆写成 `"tampered-state"`，然后断言兑换会失败。同一个文件、同一个形状，还有 mix-up 的 issuer、伪造的签章、重放的 `nonce`、错的 audience、错的 PKCE verifier，一次一种，每一种都断言被拒绝。
+
+三拍是这样：你八成会写出来的那一版、打得穿它的那个攻击，还有一支拿同一个攻击去打出货版代码、并要求它拒绝的测试。
 
 ```mermaid
 flowchart LR
-  A["朴素版本<br/>(缺失检查)"] -->|"攻击者输入"| B["攻击成功<br/>(仅作展示，不会交付)"]
-  C["修复版本<br/>(本仓库的代码)"] -->|"同样的攻击者输入"| D["attack_test.go 断言:<br/>REJECTED（已拒绝）"]
+  A["天真版<br/>（省略检查）"] -->|"攻击者输入"| B["攻击成功<br/>（只展示，不出货）"]
+  C["修好的版本<br/>（本 repo 的代码）"] -->|"同样的攻击者输入"| D["attack_test.go 断言：<br/>REJECTED"]
 ```
 
-## 4. 怎么读
+少掉那个 `state` 检查所留下的洞，在这个 repo 里有个名字。**footgun** 指的是协定客客气气把枪递到你手上的那些地方：代码读起来很合理，编得过，跑起来不出错，你想得到要写的测试它全部通过，然后它就是不安全。OAuth 和 OIDC 这种地方多到不寻常，因为规格把太多检查留给调用端自己做，而漏掉一个，在有人真的动手之前不会让你付出任何代价。第 2 章会走过九个，每一个都配上天真版代码、修法，以及测试。
 
-各章节按顺序层层递进:
+demo 还有第二个模式。`go run ./cmd/oauthclient -mode m2m` 对着同一台 mock provider 跑 Client Credentials grant，这回的身分设成一个握有 secret 的 confidential client。浏览器不会开。也不会有 `id_token` 回来，因为那整场交换里从头到尾没有用户出现，回传的 type 上根本没有字段让你读出一个 subject。这里不给你身分为什么是防御而不是缺漏，第 2 章会讲。
 
-1. **[第 1 章 — 核心概念](./01-concepts.md)** ——从第一性原理讲起的 OAuth 和 OIDC：四种角色、Authorization Code flow,以及 `state`、PKCE、`nonce` 各自为什么存在。如果这些术语对你来说是新的,先读这一章。
-2. **第 2 章 — Footguns**（*下一章*）——上面提到的每一项防御,都会用"朴素实现被攻破 / 修复 / 有测试为证"的方式讲一遍。
-3. **第 3 章**与**术语表**——更深入的机制和术语,会在前面的章节里按需引用。
+上面这些都默认那套词汇已经是你的了。`state`、PKCE、`nonce`、`id_token` 这些字，如果你只是眼熟，从来没有被迫替其中任何一个辩护过，那就往前一章开始读。第 1 章把每个零件从它当初要修的那个麻烦里长出来，开场是一张完全真实、正确签发、签章也对的 access token，而它完全没告诉你持有它的人是谁。第 3 章和词汇表排在这两章后面，接线细节和名词解释，你想查的时候再去。
 
-读完文字就足够跟上思路了,但这个仓库是被设计来*跑起来*的:
-
-```bash
-go run ./cmd/oauthclient
-```
-
-建议在读第 2 章之前或读的过程中先跑一遍——亲眼看到真实的流程把每一步打印出来（生成 state、发出 redirect、交换 code、验证 token）,会让逐个 footgun 的讲解变得具体,而不是停留在抽象层面。
-
-**→ [第 1 章 — 核心概念：从第一性原理理解 OAuth 2.0 和 OIDC](./01-concepts.md)**
+**→ [第 1 章：OAuth 2.0 与 OIDC，从问题长出来的观念](./01-concepts.md)**
 
 ---
 
 <!-- nav -->
 [English](../en/00-overview.md) · **简体中文** · [繁體中文](../zh-Hant/00-overview.md)
-— · [index](../README.md) · [01-concepts »](./01-concepts.md)
+— · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
