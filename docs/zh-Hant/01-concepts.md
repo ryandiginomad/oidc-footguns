@@ -109,7 +109,7 @@ OAuth 2.0 就是為了拆掉這四顆炸彈而存在的：**讓第三方程式�
 
 Client 從頭到尾不會被託付你的密碼。它跟櫃檯講話，櫃檯做身分核對，回到 Client 手上的是一張房卡。
 
-Resource Server 不會重新確認你是誰。門鎖對任何一張有效的房卡都會開，不管當下拿著它的是誰。這就是為什麼一張被偷走的 access token 值得偷，也是為什麼 access token 兼不了身分證明。第 6 節會把這個念頭講完。
+Resource Server 不會重新確認你是誰。門鎖對任何一張有效的房卡都會開，不管當下拿著它的是誰。小偷要的就是這個，而這也正好說明了 access token 為什麼兼不了身分證明。第 6 節會把這個念頭講完。
 
 換成這個專案的說法：你正在讀的程式碼**就是 Client**，那個得把整趟 flow 正確驅動完的 relying party。`internal/mockidp` 扮演 Authorization Server，token 由它發。把同一個 Client 指向線上的 provider，就換成 `internal/provider` 給出 Google 的 endpoint，它從環境變數讀憑證，設定沒配齊就拒絕啟動。
 
@@ -171,7 +171,7 @@ OAuth 以前真的有一種 grant type 這樣做，叫 implicit flow。它想閃
 
 `state` 提供的，是一件只有你的 app 有位置知道的事實：哪個瀏覽器啟動了哪一趟 flow。Authorization Server 從不檢查這個值的內容。它在第 1 步收下一串不透明的字串，一路帶著，第 3 步再把同一串原樣還你。另一端那個比對，做或不做都只有你說了算，而不做它不會有錯誤、不會有警告，也不會有測試變紅。
 
-這個比對有兩個細節值得抄走。`internal/state` 抽 32 個隨機 byte，所以偽造的人要猜 256 bit。而 `ConstantTimeEqual` 包了 `crypto/subtle`，錯的值不管前面對上幾個 byte 都花一樣久才失敗，攻擊者也就沒機會一個 byte 一個 byte 把它試出來。那個函式的 doc comment 老實標出了限制：長度不同時會提前短路，所以長度本身沒有被藏起來。`Flow.Finish` 在完全還沒碰到那張 code 之前就先跑這個檢查，不合就回 `state mismatch: possible CSRF`。
+這個比對有兩個細節，可以直接抄走。`internal/state` 抽 32 個隨機 byte，所以偽造的人要猜 256 bit。而 `ConstantTimeEqual` 包了 `crypto/subtle`，錯的值不管前面對上幾個 byte 都花一樣久才失敗，攻擊者也就沒機會一個 byte 一個 byte 把它試出來。那個函式的 doc comment 老實標出了限制：長度不同時會提前短路，所以長度本身沒有被藏起來。`Flow.Finish` 在完全還沒碰到那張 code 之前就先跑這個檢查，不合就回 `state mismatch: possible CSRF`。
 
 ### PKCE
 
@@ -216,7 +216,7 @@ sequenceDiagram
 
 token 本身沒有任何東西在攔。它天生就是自足的：由 AS 簽名，任何持有對應公鑰的人都驗得過，而且一路驗得過到它過期為止。驗簽章的過程裡，沒有哪一段在問「這是不是第一次有人拿出它」。
 
-所以想像一個攻擊者撈到了一份。從某份把 request body 記下來的日誌，從一台共用的機器，從一個權限伸太長的瀏覽器擴充套件。他在一次全新的登入嘗試裡，把它交給你的 Client。簽章驗得過，因為 AS 真的簽了它。issuer 對得上，因為那真的是你信任的 AS。audience 也對得上，因為這份 token 本來就是為你的 app 鑄出來的。它還沒過期。你做的每一項檢查都通過，而這份 token 正在被重複使用。
+所以想像一個攻擊者撈到了一份。從某份把 request body 記下來的日誌，從一台共用的機器，從一個權限伸太長的瀏覽器擴充套件。他在一次全新的登入嘗試裡，把它交給你的 Client。簽章驗得過，因為 AS 真的簽了它。issuer 和 audience 也都對得上：發的人本來就是你信任的那一家，而這份 token 一開始就是為你的 app 鑄的。它還沒過期。你做的每一項檢查都通過，而這份 token 正在被重複使用。
 
 `nonce` 把每一份 token 綁到單獨一次登入嘗試，缺口就補起來了。你的 Client 每次請求各生一個猜不到的值，在第 1 步送出去，AS 把它當成一個 claim 抄進 `id_token`，等你驗完 token，再拿那個 claim 跟你為**這一次**產生的值比對。重放的 token 帶著舊的那個 nonce，過不了。
 
@@ -234,7 +234,7 @@ JWT 函式庫保證的是這份 token 是真的；把它綁到**你的**那一�
 
 RFC 9207 把那個資訊補上了。AS 在 callback 裡附一個 `iss` 參數，Client 在對那張 code 做任何事之前，先拿它跟自己當初啟動的 issuer 比對。
 
-比對由 `oidcverify.CheckIssuer` 做，常數時間，而且在兩個值得 fail closed 的方向上都 fail closed。沒有設定 issuer 會直接算錯誤，不會變成一個被默默跳過的檢查；callback 裡少了 `iss` 會讓 flow 停住，不會被聳聳肩放過。`Flow.Finish` 在 `state` 比對完之後立刻呼叫它，所以一張接錯線的 code 根本走不到兌換那一步。安全參數不見了就當成停下來的理由，而不是當成沒防護也繼續走的理由，這一手值得抄。
+比對由 `oidcverify.CheckIssuer` 做，常數時間，而且兩端缺東西的時候都 fail closed。你這端沒有設定 issuer，它直接算成錯誤，不會變成一個被默默跳過的檢查；callback 那端少了 `iss`，flow 就停住，不會被聳聳肩放過。`Flow.Finish` 在 `state` 比對完之後立刻呼叫它，所以一張接錯線的 code 根本走不到兌換那一步。安全參數不見了就當成停下來的理由，而不是當成沒防護也繼續走的理由。這一條照抄就對了。
 
 四道都到位之後，這個專案實際跑的 flow 長這樣，跟 `internal/oauth/flow.go` 逐行對得上：
 
@@ -265,11 +265,11 @@ sequenceDiagram
 
 第 5 節裡的每一道防禦，保證的都是同一件事：在你的 callback 收尾的那趟 flow，就是你的 app 啟動的那趟。至於使用者是誰，它們一個字都沒說，而第 1 節已經示範過，那樣不夠。
 
-回頭看那個攻擊者實際做了什麼。他根本沒碰你的 flow。他老老實實跑完自己的一趟，然後把結果從側門送進你的 app。那裡沒有 callback 讓 `state` 去保護，沒有兌換讓 PKCE 去綁定，也沒有 `iss` 參數可以比對。你的 app 收到的是一張已經刷過的悠遊卡，然後被要求從它推出一個結論。
+回頭看那個攻擊者實際做了什麼。他根本沒碰你的 flow。他老老實實跑完自己的一趟，然後把結果從側門送進你的 app。那裡沒有 callback 讓 `state` 去保護，沒有兌換讓 PKCE 去綁定，也沒有 `iss` 參數可以比對。你的 app 收到的是一張已經刷過的悠遊卡，然後只能自己從它推出一個結論。
 
 要推出那個結論，你需要一份自己讀得懂、自己驗得了的文件。
 
-`id_token` 就是那份文件。它是一個 **JWT（JSON Web Token）**：一份用 AS 的私鑰簽過的 JSON payload，所以任何持有對應公鑰的人，都能確認這份東西確實出自那個 AS，而且從簽下去到現在一個 byte 都沒變過。AS 會把那些金鑰做成 JWKS，放在一個 well-known 網址上公開。跟 access token 不一樣，這一份就是要給 Client 讀的，它存在的目的，就是說明剛剛完成認證的人是誰。
+`id_token` 就是那份文件。它是一個 **JWT（JSON Web Token）**：一份用 AS 的私鑰簽過的 JSON payload。手上有對應公鑰的人，驗得出它是不是那個 AS 發的，也看得出它簽完之後有沒有被人動過一個 byte。AS 會把那些金鑰做成 JWKS，放在一個 well-known 網址上公開。跟 access token 不一樣，這一份就是要給 Client 讀的，它存在的目的，就是說明剛剛完成認證的人是誰。
 
 收到它跟把它當成身分之間，隔著五項檢查，任何一項跳過都會打開一個真的攻擊：
 
