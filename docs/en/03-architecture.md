@@ -76,7 +76,7 @@ The remaining seven packages are each small enough to hold in view at once, and 
 
 Randomness and comparison both live in `internal/state`, all 29 lines of it. `NewRandomString` draws 32 bytes from `crypto/rand` and base64url-encodes them, giving 256 bits of entropy in a 43-character string, and the same function serves `state` and `nonce` because the requirement is identical. `ConstantTimeEqual` wraps `crypto/subtle`. Its doc comment declines to oversell the result, recording that a length mismatch short-circuits, so the length of the compared values is not protected.
 
-PKCE gets a package for a reason unrelated to its size. `New()` returns a `Pair` whose `Method` is the literal `"S256"`, and the string `plain` appears in `internal/pkce` exactly once, in the package doc, warning you off it. There is no argument, option, or second constructor that produces the weak variant, so the downgrade in chapter 2's footgun 3 has nothing to reach for in here.
+PKCE gets a package for a reason unrelated to its size. `New()` returns a `Pair` whose `Method` is the literal `"S256"`, and the package doc names `plain` only to say the package deliberately offers no such method. Nothing in the exported surface contradicts it: no argument, no option, and no second constructor produces the weak variant, so the downgrade in chapter 2's footgun 3 has nothing to reach for in here.
 
 The two checks `coreos/go-oidc` will not perform are the whole of `internal/oidcverify`, 39 lines for two functions. Between them they return five error strings, and the strings are the specification: `nonce missing: cannot confirm replay protection`, `nonce mismatch: possible id_token replay`, `issuer not configured: cannot verify callback iss`, `iss missing from callback: cannot defend against mix-up`, and `iss mismatch: possible mix-up attack`. Both functions route their comparison through `state.ConstantTimeEqual`, so the timing-safe property is guaranteed in one place rather than reimplemented per call site.
 
@@ -223,7 +223,7 @@ And there is no login page anywhere in it. The mock redirects straight back with
 
 When something required is missing or looks wrong, the code stops. `provider.Google` errors on an unset environment variable rather than building a flow that would make an unauthenticated request. `oidcverify` treats an absent `nonce` or an absent `iss` as a failure, on the grounds that a protection which did not run is not a protection that passed. `tokenstore.Load` refuses a world-readable token file instead of reading it and hoping. Any verification failure inside `Finish` returns an error, and no branch anywhere continues past one.
 
-The alternative is the behaviour those four lines rule out: a client that logs somebody in while a check it was supposed to run silently did not. Chapter 2 is 4,500 words about that one outcome.
+The alternative is the behaviour those four lines rule out: a client that logs somebody in while a check it was supposed to run silently did not. Chapter 2 spends its whole length on that one outcome.
 
 Failing closed sends the bill to integration day. A provider that has not implemented RFC 9207 sends no `iss` on the callback, and this client stops dead in front of an engineer who then has to find out why. The trade is a loud failure in a staging environment against a quiet hole in production that nobody meets until somebody attacks it.
 
