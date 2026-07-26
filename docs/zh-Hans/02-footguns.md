@@ -59,7 +59,7 @@ idt, err := verifier.Verify(ctx, rawIDToken)
 if err != nil {
 	return err
 }
-return startSession(idt.Subject) // 驗過了，所以就是登入了
+return startSession(idt.Subject) // 验过了，所以就是登录了
 ```
 
 两行验证，一个 session。网络上找得到的 OIDC 范例大半是这个形状，而它少了一行。
@@ -81,7 +81,7 @@ RFC 7636 给了两种算 PKCE challenge 的方法，其中一种根本算不上 
 把它请回来的那段代码很少是谁在鲁莽行事。多半是一块兼容性补丁：
 
 ```go
-// 讓 2019 年那批 mobile build 還能動
+// 让 2019 年那批 mobile build 还能动
 method := "S256"
 if !clientSupportsS256(userAgent) {
 	method = "plain"
@@ -283,7 +283,7 @@ res, err := flow.Refresh(ctx, saved.RefreshToken)
 if err != nil {
 	return err
 }
-saved.AccessToken = res.AccessToken // 其他什麼都沒存
+saved.AccessToken = res.AccessToken // 其他什么都没存
 ```
 
 往好处读，这段没错。你想要一张新的 access token，你要了，你拿到了，你存起来。回应里同时还带了一张新的 refresh token，被你丢掉了，而 provider 有做轮替：每一次 refresh 都铸一张替代品，并让刚才那张作废。你的第二次 refresh 递出去的是一具尸体。

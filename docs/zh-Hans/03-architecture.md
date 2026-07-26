@@ -11,17 +11,17 @@
 所以这份代码是往另一个方向切的。一个决策一个 package，旁边就摆它的测试文件，再由单独一具引擎照固定顺序把它们叫过来。`internal/pkce` 连 import 和 doc comment 一起算，二十七行。它照样是一个 package，因为一道有地址的防御，才是别人走得过去查看的防御。
 
 ```
-cmd/oauthclient/   進入點：把零件接起來，跑 demo
+cmd/oauthclient/   进入点：把零件接起来，跑 demo
 internal/
   oauth/           flow 引擎：Start / Finish / Refresh
-  state/           256 bit 隨機值，常數時間比對
-  pkce/            只給 S256 的 verifier/challenge 組
-  oidcverify/      go-oidc 留給呼叫端的那兩項檢查
-  tokenstore/      原子性的 0600 token 檔，拒讀權限太鬆的
-  clientcreds/     機器對機器的 grant，不帶 id_token
-  provider/        Google 的 endpoint，憑證從環境變數來
-  redirect/        精確比對的 redirect_uri allowlist（尚未接上，見 §4）
-  mockidp/         會簽章的 OIDC provider，給 demo 和測試用
+  state/           256 bit 随机值，常数时间比对
+  pkce/            只给 S256 的 verifier/challenge 组
+  oidcverify/      go-oidc 留给调用端的那两项检查
+  tokenstore/      原子性的 0600 token 文件，拒读权限太松的
+  clientcreds/     机器对机器的 grant，不带 id_token
+  provider/        Google 的 endpoint，凭证从环境变量来
+  redirect/        精确比对的 redirect_uri allowlist（尚未接上，见 §4）
+  mockidp/         会签章的 OIDC provider，给 demo 和测试用
 ```
 
 这张清单里没有产品服务器。没有用户数据库，没有 session 层，没有 web 框架。在这里的是 OAuth 意义上的 client：驱动整趟 flow、并处理回来那些东西的那个应用程序。
