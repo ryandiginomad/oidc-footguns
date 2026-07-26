@@ -10,7 +10,7 @@ OAuth 很难用读的学会。消息在四个角色之间来回传，其中有�
 go run ./cmd/oauthclient
 ```
 
-前置作业就这些，没了。不用开账号，不用去哪个云端主控台申请 client ID，不用把 redirect URI 登记给谁，也没有设置要调。身分提供者就装在这个 repo 里（`internal/mockidp`），跟 client 跑在同一个行程。它每次启动都生一把新的 RSA 密钥来签 token，也照真 provider 的做法把 JWKS 公开出来，所以你接下来看到的验证，是拿真签章做的真验证。
+前置作业就这些，没了。不用开账号，不用去哪个云端控制台申请 client ID，不用把 redirect URI 登记给谁，也没有设置要调。身分提供者就装在这个 repo 里（`internal/mockidp`），跟 client 跑在同一个进程。它每次启动都生一把新的 RSA 密钥来签 token，也照真 provider 的做法把 JWKS 公开出来，所以你接下来看到的验证，是拿真签章做的真验证。
 
 那几秒钟里，这个指令做了这些事。它先把 provider 起起来，在一个随机的 loopback port 上开好 callback 监听，把 flow 需要的值都生出来，然后把你的浏览器送去 provider 的 `/authorize`。provider 收到就直接导回来，所以你唯一会看到的那个分页，内容是叫你把它关掉。接着 client 拿 authorization code 去换 token，验证换回来的 `id_token`，再把结果写进磁盘。每一步都边跑边印，秘密只留头四码跟末四码：
 

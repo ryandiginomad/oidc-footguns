@@ -147,13 +147,13 @@ OAuth 以前真的有一种 grant type 这样做，叫 implicit flow。它想闪
 
 现在穿过浏览器的，是一张自己几乎一文不值的 code：只能用一次，活个一两分钟，而且从日志里把它捞出来的人兑不掉它。
 
-**4. Client 走 back channel 拿 code 换 token。** 你的服务器直接调用 AS 的 `/token`，把 code 送过去，换回一张 access token，走 OIDC 的话还有一份 `id_token`。改让浏览器去打这一通可以省一趟，代价是赔掉唯一一条攻击者读不到的信道。浏览器送出去的东西，扩展看得到，devtools 看得到，任何混进那一页的 script 也看得到。
+**4. Client 走 back channel 拿 code 换 token。** 你的服务器直接调用 AS 的 `/token`，把 code 送过去，换回一张 access token，走 OIDC 的话还有一份 `id_token`。改让浏览器去打这一通可以省一趟，代价是赔掉唯一一条攻击者读不到的通道。浏览器送出去的东西，扩展看得到，devtools 看得到，任何混进那一页的 script 也看得到。
 
 **5. Client 带着 access token 去调用 Resource Server**，总算拿到用户答应分享的那份数据。
 
 从这五步里挑六个词钉住。**endpoint（端点）** 是服务器上做单一件事的一个网址，像 `/authorize` 或 `/token`。**`redirect_uri`** 是 AS 把用户送回去的那个 Client 网址，code 就落在这里，所以一个什么值都收的 Client，等于谁来要就把 code 给谁。**`scope`** 是正在请求的那组权限。
 
-另外三个讲的是消息怎么走、能活多久。**front channel（前端信道）** 就是浏览器：看得见、动得了手脚、由一串重导向串起来。**back channel（后端信道）** 是服务器对服务器的直接调用，浏览器完全看不到。敏感步骤走后者。把第 3 步和第 4 步拆开的全部理由就在这里。**refresh token** 跟其他 token 一起回来，效期较长，用来换一张新的 access token，不必再把用户拖去重登一次。这个项目会做轮替：`internal/oauth` 的 `Refresh` 会把 provider 送回来的那张 refresh token 原样回传，而它的 doc comment 要求调用端存下这一张、丢掉自己传进去的那张。
+另外三个讲的是消息怎么走、能活多久。**front channel（前端通道）** 就是浏览器：看得见、动得了手脚、由一串重导向串起来。**back channel（后端通道）** 是服务器对服务器的直接调用，浏览器完全看不到。敏感步骤走后者。把第 3 步和第 4 步拆开的全部理由就在这里。**refresh token** 跟其他 token 一起回来，效期较长，用来换一张新的 access token，不必再把用户拖去重登一次。这个项目会做轮替：`internal/oauth` 的 `Refresh` 会把 provider 送回来的那张 refresh token 原样回传，而它的 doc comment 要求调用端存下这一张、丢掉自己传进去的那张。
 
 趁 `redirect_uri` 还在眼前，补一个但书。这个 repo 在 `internal/redirect` 附了一份精确比对的 allowlist，而 `internal/oauth/flow.go` 开头的 package doc 白纸黑字写着：这份 allowlist 还没接进 flow 引擎。这留下什么缺口，第 2 章会讲。
 

@@ -66,7 +66,7 @@ return startSession(idt.Subject) // 验过了，所以就是登录了
 
 发一份合法的 `id_token` 给攻击者。来源不缺：一份把 request body 记下来的访问日志、客服工程师随手附在工单上的 `.har`、一份 crash dump、一个权限伸得比谁稽核过的都远的浏览器扩展。他把它当成一次全新的登录，送进你的 client。签章验得过，因为服务器真的签了它。`iss` 对得上你信任的那个 issuer。`aud` 上写的正是你的 `client_id`，毕竟这份 token 本来就是为你铸的。只要他在一小时内动手，`exp` 也还开着。你做的每一项检查都回报成功，而这份 token 是重放的。
 
-这样一份 token 能从哪里送进来？任何一个会收下「不是你自己的 back channel 抓回来的」`id_token` 的入口。手机端把一份 `id_token` 贴给你的后端来开 session；hybrid flow 让 `id_token` 走浏览器回来；SSO bridge 收合作伙伴递过来的 token。单走 authorization code 会把暴露面收窄，因为 token 走的是攻击者写不进去的那条信道。义务则没有跟着消失：既然你送了 `nonce`，你就得检查它。
+这样一份 token 能从哪里送进来？任何一个会收下「不是你自己的 back channel 抓回来的」`id_token` 的入口。手机端把一份 `id_token` 贴给你的后端来开 session；hybrid flow 让 `id_token` 走浏览器回来；SSO bridge 收合作伙伴递过来的 token。单走 authorization code 会把暴露面收窄，因为 token 走的是攻击者写不进去的那条通道。义务则没有跟着消失：既然你送了 `nonce`，你就得检查它。
 
 `Flow.Start` 生这个 nonce，用的是跟 `state` 同一个 256 bit 来源，再通过 `oidc.Nonce` 串进请求。`Flow.Finish` 调用 `oidcverify.CheckNonce(req.Nonce, idt.Nonce)` 的时机一定在 `verifier.Verify` 回来之后，绝不更早，因为签章确认以前，那个 claim 只是攻击者挑的一串字。`CheckNonce` 对任一边的空值都拒绝，理由写成 `nonce missing: cannot confirm replay protection`。缺席在这里判失败，没有被算成一致。
 
@@ -89,9 +89,9 @@ if !clientSupportsS256(userAgent) {
 u := authURL(clientID, redirectURI, challengeFor(verifier, method), method)
 ```
 
-攻击者不必等这个分支被触发。方法他自己挑就行，前提是他改得到那个正在送出去的 authorization request，而前端信道能站的位置不少：同一台设备上抢注册了你自订 URL scheme 的另一个 app、别人编出来的 in-app 浏览器、公司 IT 要用户装上去的代理服务器。
+攻击者不必等这个分支被触发。方法他自己挑就行，前提是他改得到那个正在送出去的 authorization request，而前端通道能站的位置不少：同一台设备上抢注册了你自订 URL scheme 的另一个 app、别人编出来的 in-app 浏览器、公司 IT 要用户装上去的代理服务器。
 
-于是他改两个字段。`code_challenge_method` 变成 `plain`，`code_challenge` 换成他自己挑的值，叫它 `X`。用户接着在真的 provider 上真的登录、真的按下同意。服务器把 `X` 跟它即将发出的那张 code 存在一起，因为送到它面前的 challenge 就是它会留下的那一个。code 从他本来就在读的那条信道回来，他收下。
+于是他改两个字段。`code_challenge_method` 变成 `plain`，`code_challenge` 换成他自己挑的值，叫它 `X`。用户接着在真的 provider 上真的登录、真的按下同意。服务器把 `X` 跟它即将发出的那张 code 存在一起，因为送到它面前的 challenge 就是它会留下的那一个。code 从他本来就在读的那条通道回来，他收下。
 
 现在他拿这张 code、你那个公开的 `client_id`，加上 `code_verifier=X`，往 token endpoint 送。`plain` 的规则是拿收到的 verifier 去比存下来那个 challenge，服务器看到 `X` 等于 `X`，token 就交出去了。你的 app 晚一步拿同一张 code 去兑换，得到的回复是这张已经用掉了。用户那边看到的，是一次没有理由的登录失败。
 
@@ -99,7 +99,7 @@ u := authURL(clientID, redirectURI, challengeFor(verifier, method), method)
 sequenceDiagram
   autonumber
   participant Y as 你的 app
-  participant M as 攻击者<br/>（站在前端信道上）
+  participant M as 攻击者<br/>（站在前端通道上）
   participant AS as Authorization Server
 
   Y->>M: /authorize（method=S256，<br/>code_challenge=S256(v)）

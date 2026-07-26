@@ -38,9 +38,9 @@ internal/
 
 `main.go` 里有两个习惯，离开这个 demo 也还用得上。
 
-秘密送到终端机之前先遮掉。`mask()` 留头四个字符和末四个字符，而八个字符以内的东西一律变成 `********`，不留线索。demo 因此可以把一趟真 flow 的每一步都旁白出来，同时你的滚动记录或屏幕录像里不会留下一份还能用的 token。
+秘密送到终端之前先遮掉。`mask()` 留头四个字符和末四个字符，而八个字符以内的东西一律变成 `********`，不留线索。demo 因此可以把一趟真 flow 的每一步都旁白出来，同时你的滚动记录或屏幕录像里不会留下一份还能用的 token。
 
-callback handler 从不阻塞。它在 `select` 里往一个容量为一的 buffered channel 送，配一个 `default` 分支，所以多冒出来的第二次 callback（一次重整，或是某个链接预览机器人去抓了那个网址）会被丢掉，不会有一条 goroutine 停在那里陪整个行程活到最后。
+callback handler 从不阻塞。它在 `select` 里往一个容量为一的 buffered channel 送，配一个 `default` 分支，所以多冒出来的第二次 callback（一次重整，或是某个链接预览机器人去抓了那个网址）会被丢掉，不会有一条 goroutine 停在那里陪整个进程活到最后。
 
 关于进入点的一个预期在这里破掉，直说比绕着写便宜。`main.go` 确实做了一个安全决策：`provider.Verifier(&oidc.Config{ClientID: clientID})` 把这个 client 愿意接受的 audience 钉死了。它坐在接线层，没有摆进引擎，为的是让测试能塞自己的 verifier 进去。这笔交易，第 2 章从防御那一侧拆过。同一层完全没有测试文件；`go test ./...` 对 `cmd/oauthclient` 印的是 `no test files`，整套测试碰得到的东西都住在 `internal/` 底下。
 
@@ -94,7 +94,7 @@ PKCE 拿到一个 package 的理由跟它的大小无关。`New()` 回传的 `Pa
 
 它扮演 Authorization Server，存在的理由是让 `go run ./cmd/oauthclient` 和 `go test ./...` 在一台没有账号、没有凭证、也没有网络的机器上都跑得起来。
 
-`Handler()` 注册四条路由：`/.well-known/openid-configuration`、`/jwks`、`/authorize`、`/token`。后面撑着的是每个行程现铸的一把 2048 bit RSA 密钥、用 `go-jose` 签出来的真 JWT、token endpoint 上拿 `/authorize` 当时记下的 challenge 做的 PKCE 强制执行，还有每次使用都轮替的 refresh token。把 JWKS 公开出来，是让其余部分站得住的那一步。跑在这台 provider 前面的 verifier，跟会跑在 Google 前面的是同一份 `coreos/go-oidc` 代码，一样通过 HTTP 抓密钥，一样去验一个它从没见过的签章。
+`Handler()` 注册四条路由：`/.well-known/openid-configuration`、`/jwks`、`/authorize`、`/token`。后面撑着的是每个进程现铸的一把 2048 bit RSA 密钥、用 `go-jose` 签出来的真 JWT、token endpoint 上拿 `/authorize` 当时记下的 challenge 做的 PKCE 强制执行，还有每次使用都轮替的 refresh token。把 JWKS 公开出来，是让其余部分站得住的那一步。跑在这台 provider 前面的 verifier，跟会跑在 Google 前面的是同一份 `coreos/go-oidc` 代码，一样通过 HTTP 抓密钥，一样去验一个它从没见过的签章。
 
 依赖照 import 实际的样子画出来，整张图长这样：
 
@@ -161,7 +161,7 @@ flowchart TD
 
 ### 为什么 `nonce` 检查写在这里
 
-要判断这份 token 是真的，函数库该有的东西都有。它不可能有的，是那个让这份 token 属于你的值：你的 client 为这一次登录、在浏览器离开之前生出来的 `nonce`。那个值从来没离开过你的行程，所以没有函数库比对得了它，`oidc.IDToken` 把那个 claim 当成一个字段交给你，让你自己检查。
+要判断这份 token 是真的，函数库该有的东西都有。它不可能有的，是那个让这份 token 属于你的值：你的 client 为这一次登录、在浏览器离开之前生出来的 `nonce`。那个值从来没离开过你的进程，所以没有函数库比对得了它，`oidc.IDToken` 把那个 claim 当成一个字段交给你，让你自己检查。
 
 同样的形状还有三次。callback 的 `iss` 比对，需要知道你当初打算跟哪一台 Authorization Server 讲话，而那是一件关于你的设置、跟别人无关的事实。`state` 需要一个你在重导向之前生出来并存起来的值。至于 token 写到磁盘的哪里，这个问题没有哪个 OAuth 函数库有立场回答。
 
@@ -217,7 +217,7 @@ flowchart TB
 
 mock 检查 PKCE 的方式是调用 `pkce.ChallengeFromVerifier`，跟 client 用的是同一支函数，所以两边不可能在推导上意见不合。把它锚到「一台真 provider 会算出什么」的，是 `TestChallengeMatchesRFC7636Vector`：它把那支函数钉在 RFC 7636 附录 B 的官方向量上，client 自己的行为在这里不算基准。
 
-它的 `/authorize` 收到什么 `redirect_uri` 就往那里导，不拿它跟任何东西比对。Google 会拒绝一个没在它主控台注册过的 `redirect_uri`；这台 mock 完全没有做这个比对，而这一点会影响你怎么读 §4 的第一项。
+它的 `/authorize` 收到什么 `redirect_uri` 就往那里导，不拿它跟任何东西比对。Google 会拒绝一个没在它控制台注册过的 `redirect_uri`；这台 mock 完全没有做这个比对，而这一点会影响你怎么读 §4 的第一项。
 
 还有，它里面从头到尾没有登录页面。mock 直接带着一张 code 导回来，所以 flow 面向用户的那一半，同意画面也算在内，没有任何东西跑过它。
 
