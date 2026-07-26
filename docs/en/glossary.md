@@ -4,129 +4,130 @@ prev: [« 03-architecture](./03-architecture.md) · [index](../README.md) · nex
 
 # Glossary
 
-One-line, teaching-tone definitions for every term used in this project's docs. If a
-term reads strangely in isolation, it's explained in more depth (with the attack it
-defends against, where relevant) in [Chapter 1](./01-concepts.md) or
-[Chapter 2](./02-footguns.md) — this page is a quick lookup, not a replacement for
-reading them.
+Every term these chapters use, in the sense this project uses it. Each entry gives the
+plain meaning first and then the reason you would care, which is usually a check in
+[Chapter 1](./01-concepts.md) or a footgun in [Chapter 2](./02-footguns.md).
 
 ---
 
-**Access token** — the credential the Client uses to call the Resource Server. It
-answers "may the bearer access resource X?", never "who is the bearer?" — it's a
-**bearer** credential (whoever holds it, gets in, like a movie ticket), often opaque
-to the Client, and is *not* proof of identity even when it happens to be readable.
+**Access token**: the string a client presents to an API so the API hands over data, like a
+ticket that admits whoever holds it. It carries permission and no identity, and reading a login
+out of one is where Chapter 1 starts.
 
-**Authorization code** — the short-lived, single-use value the Authorization Server
-hands back to the Client's `redirect_uri` after the user logs in and consents. It is
-not a token itself — it's a claim ticket the Client redeems for tokens at the `/token`
-endpoint, over the back channel, so the valuable tokens never travel through the
-leakier front channel (browser URLs, history, `Referer` headers).
+**Authentication**: proving who somebody is, the way a passport does at a border. OAuth on its
+own never answers that question, and every part of OIDC exists because something has to.
 
-**Authorization Server (AS)** — the trusted party that authenticates the Resource
-Owner and issues tokens. In the hotel analogy it's the front desk: it checks your ID
-and programs the keycard. This project's `internal/mockidp` package plays this role
-for local testing; `internal/provider` can point the same Client at a real AS
-(Google).
+**Authorization**: granting permission for one specific thing, without establishing who is
+asking. A cinema ticket works this way and so does an access token, which is why neither can
+stand in for a login.
 
-**Client** — the third-party app requesting access on the Resource Owner's behalf. It
-never sees the user's password — it only ever receives a token from the Authorization
-Server. The code in this repository *is* the Client (also called the "relying party"
-when talking about its OIDC/identity role).
+**Authorization code**: a short-lived, single-use value the Authorization Server drops on your
+callback URL once the user approves. You redeem it for tokens over a direct server call, so no
+token ever passes through browser history or a `Referer` header.
 
-**Confidential vs. public client** — a **confidential client** can keep a secret (a
-`client_secret`) safely, because it runs on a server the user can't inspect — the
-Client Credentials grant in this project (`internal/clientcreds`) is a confidential
-client authenticating with such a secret. A **public client** cannot keep a secret
-(a mobile app or SPA, where anyone can decompile the binary or read the JS), so it
-must rely on PKCE instead of a client secret to protect the code exchange.
+**Authorization Code flow**: OAuth's five-step recipe for an app acting on behalf of a
+logged-in human, and the one this repo implements. Redirect, login, code back, exchange, call
+the API; the defences in Chapter 1 each plug one hole in that sequence.
 
-**Client Credentials grant** — the OAuth grant for machine-to-machine calls: no user,
-no browser, no consent screen. The Client authenticates directly with its own
-credentials and gets an access token for itself. Because there's no user in the
-picture, there is no `id_token` either — this project's `internal/clientcreds.Result`
-type structurally has no `Subject` or `IDToken` field, so there's nothing to
-accidentally misread as a login.
+**Authorization Server (AS)**: whichever party already holds the user's password, checks it,
+and issues the tokens. `internal/mockidp` plays that part locally and `internal/provider`
+points the same client at Google, so no password ever reaches this code.
 
-**id_token** — the JWT that OIDC adds on top of OAuth, purpose-built to answer "who
-just authenticated?" Unlike an access token, it's meant for the Client to read; after
-verifying its signature and claims (`iss`, `aud`, `exp`, `nonce`), the Client trusts
-its `sub` claim as the user's identity. This is the whole reason OIDC exists.
+**Back channel**: a direct server-to-server request the browser never sees. Redeeming the code
+happens here, which is the whole reason steps 3 and 4 of the flow were not merged into one.
 
-**JWKS (JSON Web Key Set)** — the set of public keys an Authorization Server
-publishes (this project's mock AS serves it at `/jwks`) so that anyone holding an
-`id_token` can fetch the matching public key and verify its signature. This project
-delegates JWKS fetching and signature verification to `coreos/go-oidc` rather than
-hand-rolling it.
+**Bearer**: describes a credential that works for whoever is holding it, with no question asked
+about how they got it. Access tokens are bearer credentials, so a stolen one works at once and
+the Resource Server has no way to notice.
 
-**JWT (JSON Web Token)** — a JSON payload that is cryptographically signed, so anyone
-with the issuer's public key can verify who issued it and that it hasn't been
-altered. The `id_token` is a JWT; access tokens *may* be JWTs too, but the Client
-should never treat that as license to trust their contents the way it trusts a
-verified `id_token`.
+**Client**: OAuth's name for the app requesting access on the user's behalf, which is what the
+code in this repository is. It never handles the user's password, so everything it can get
+wrong is a check it either ran or skipped.
 
-**Mix-up attack** — an attack where a Client talking to more than one Authorization
-Server gets tricked into sending a code obtained from AS-A to AS-B's token endpoint
-(or vice-versa), crossing the wires between two providers it trusts. Defended by
-checking the callback's `iss` (issuer) parameter, per RFC 9207, before doing anything
-with the code.
+**Client Credentials grant**: machine-to-machine OAuth, where an app authenticates as itself
+and no user, browser, or consent screen appears. No `id_token` comes back because nobody was
+authenticated, and `clientcreds.Result` has no `Subject` field to mistake for one.
 
-**nonce** — a random, unguessable value the Client generates per login attempt, sends
-in the initial redirect, and later finds echoed back inside the verified `id_token`.
-Its whole job is stopping replay: a captured, genuinely-valid `id_token` from a
-*previous* login carries the *old* nonce, so replaying it into a new flow fails the
-check.
+**Confidential client**: one that runs somewhere the user cannot inspect, so it can hold a
+`client_secret` and prove itself with it. `go run ./cmd/oauthclient -mode m2m` is such a
+client; an app you ship to a user's device is not.
 
-**OIDC (OpenID Connect)** — the thin identity layer built on top of OAuth 2.0. Where
-OAuth only grants access, OIDC adds a verifiable answer to "who are you?" via the
-`id_token`. This project's core lesson is not confusing the two.
+**Footgun**: code that reads sensibly, compiles, runs without error, and is insecure anyway.
+OAuth has an unusual number of them because the specs leave so many checks to the caller, and
+skipping one costs nothing until somebody attacks.
 
-**OAuth 2.0** — the standard for **delegated authorization**: letting an app get
-limited, revocable access to your resources without ever seeing your password. On
-its own it makes no identity guarantees — that's what OIDC adds.
+**Front channel**: everything that travels through the user's browser, meaning redirects and
+URLs. Anyone with an extension, a proxy, or the history file can read it and sometimes rewrite
+it, which is all footgun 3's downgrade needs.
 
-**PKCE (Proof Key for Code Exchange, RFC 7636, "pixy")** — a defense that ties the
-code exchange to a secret only the Client that started the flow knows, so a stolen
-authorization code is useless on its own. **S256** is the required hashing method
-(`code_challenge = BASE64URL(SHA256(code_verifier))`); the RFC's `plain` method
-(challenge equals verifier, unhashed) is a downgrade that defeats the point, and this
-project's `internal/pkce` doesn't even expose it as an option.
+**id_token**: the signed document naming the user who just authenticated, and the one thing
+OIDC adds to OAuth. Read it only after checking signature, `iss`, `aud`, `exp` and `nonce`;
+skipping `aud` accepts a token minted for another app.
 
-**redirect_uri** — the Client URL the Authorization Server sends the user's browser
-back to with the authorization code. It's security-critical because it's where the
-code lands; an attacker who can redirect that callback elsewhere can steal the code.
-This project ships an exact-match allowlist for it in `internal/redirect` — honestly
-flagged in the README as implemented and unit-tested but *not yet wired into* the
-flow engine.
+**JWKS (JSON Web Key Set)**: published public keys, fetched over HTTP, that let anyone verify a
+signature the Authorization Server made. The mock provider serves its own at `/jwks`, so a
+forgery refused in these tests was refused by real cryptography.
 
-**refresh token** — a longer-lived token used to obtain a fresh access token without
-sending the user through login again. This project practices **token rotation**
-(below) on refresh rather than reusing the same refresh token indefinitely.
+**JWT (JSON Web Token)**: JSON that has been signed, so anyone holding the issuer's public key
+can tell who issued it and that nobody edited it since. An `id_token` is a JWT; an access token
+may be one too, and readable is not the same as trustworthy.
 
-**Relying party** — the OIDC-specific name for the Client, used when emphasizing its
-role in *identity*: it "relies on" the Authorization Server's `id_token` to know who
-the user is, rather than authenticating the user itself.
+**Mix-up attack**: sending a code obtained from one Authorization Server to a different one's
+token endpoint, after an attacker crossed the wires between two providers you trust. RFC 9207
+has the AS stamp `iss` on the callback; `CheckIssuer` compares it.
 
-**Resource Owner** — the human who owns the protected data and can grant access to
-it. In the hotel analogy, the guest. Usually "you" — usually, but not always: the
-Client Credentials grant has no Resource Owner at all, which is exactly why it has no
-`id_token`.
+**nonce**: an unguessable value your client invents for one login attempt and expects back
+inside the verified `id_token`. A replayed token carries an older one and fails, and
+`CheckNonce` treats a missing value on either side as failure.
 
-**Resource Server** — the server holding the protected data, which accepts tokens and
-serves the resource. In the hotel analogy, the room door lock: it checks the keycard
-but doesn't re-verify who's holding it, which is exactly why a stolen access token is
-dangerous.
+**OAuth 2.0**: RFC 6749 and the specs around it, the standard for letting an app act on your
+behalf without ever seeing your password. It hands out permissions and promises nothing about
+identity, which is the gap OIDC was written to fill.
 
-**scope** — the set of specific permissions a Client is requesting (e.g. `openid
-email`), sent in the initial redirect to the Authorization Server. It's how OAuth
-achieves *limited* access instead of the all-or-nothing access of sharing a password.
+**OIDC (OpenID Connect)**: identity layered on top of OAuth 2.0, delivering a checkable answer
+to "who just authenticated?" as the `id_token`. Not confusing that answer with an access token
+is what this whole project is about.
 
-**state** — an unguessable random value the Client generates before redirecting,
-sends in step 1 of the flow, and checks for an exact match when the callback comes
-back. It stops CSRF on the callback: without it, an attacker can trick your browser
-into completing *their* login flow inside *your* Client session.
+**PKCE (Proof Key for Code Exchange, RFC 7636)**: tying the code exchange to a secret only the
+app that started the flow knows. A stolen code is then useless on its own, and `internal/pkce`
+offers no constructor that builds the weaker `plain` pair.
 
-**Token rotation** — on every refresh-token use, the Authorization Server issues a
-*new* refresh token and the old one is discarded — never reused. This project's
-mock AS and `internal/oauth.Refresh` implement exactly this, so a stale, previously-used
-refresh token is rejected if it's replayed later.
+**Public client**: one that cannot keep a secret, because anyone can decompile the binary or
+read the JavaScript. It authenticates with a `client_id` that was never private, which leaves
+PKCE as the only thing binding the exchange to it.
+
+**redirect_uri**: your client's own URL, registered with the provider, that the browser returns
+to carrying the code. Steer that callback elsewhere and you collect codes, which
+`internal/redirect` guards against, though no non-test file imports it yet.
+
+**refresh token**: what you trade for a fresh access token once the old one expires, without
+sending the user through login again. The doc comment on `RefreshResult` tells callers they
+MUST store the returned token and discard the one they sent.
+
+**Relying party**: another name for the Client, used when the subject is identity rather than
+access. It relies on the Authorization Server's `id_token` to learn who the user is, instead of
+checking a password itself.
+
+**Resource Owner**: you, in almost every flow: the human who owns the data and decides who may
+reach it. The Client Credentials grant has no Resource Owner at all, which is exactly why it
+returns no `id_token`.
+
+**Resource Server**: an API holding the protected data, which takes a token and serves whatever
+the token allows. It never re-checks who is holding that token, which is what makes a stolen
+access token worth stealing.
+
+**S256**: PKCE's hashed method, whose challenge is `BASE64URL(SHA256(code_verifier))`. RFC 9700
+says clients SHOULD use it and servers MUST check a presented verifier against the recorded
+challenge and method; it does not ban `plain`.
+
+**scope**: how much access the client is asking for, sent in the redirect as a list such as
+`openid email`. It is what makes delegated access limited, instead of the all-or-nothing you
+get from handing somebody your password.
+
+**state**: random bytes your client generates before the redirect and compares, byte for byte,
+when the callback arrives. It is the only thing tying a callback to the browser that started
+the flow, and `x/oauth2` attaches one but never compares it.
+
+**Token rotation**: issuing a new refresh token on every refresh and killing the old one. The
+mock provider here does exactly that, so a client that keeps its original token looks to the
+provider like a thief replaying a stolen one.
