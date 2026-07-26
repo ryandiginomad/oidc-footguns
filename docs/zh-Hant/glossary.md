@@ -54,7 +54,7 @@
 
 **redirect_uri（重導向網址）**：你的 client 自己那個、向 provider 註冊過的網址，瀏覽器帶著 code 回到這裡。把這個 callback 導去別處就等於在收集 code，`internal/redirect` 守的是這件事，只是目前還沒有非測試檔 import 它。
 
-**refresh token（更新權杖）**：舊的 access token 過期之後，你拿去換一張新的的東西，過程中不必再把使用者拖去登入一次。`RefreshResult` 的 doc comment 告訴呼叫端：MUST 存下回傳的那張，並且丟掉自己送出去的那張。
+**refresh token（更新權杖）**：舊的 access token 過期之後，你拿去換一張新的東西，過程中不必再把使用者拖去登入一次。`RefreshResult` 的 doc comment 告訴呼叫端：MUST 存下回傳的那張，並且丟掉自己送出去的那張。
 
 **Relying party（依賴方）**：Client 的另一個名字，話題落在身分而非存取權的時候用它。它依賴 Authorization Server 的 `id_token` 來知道使用者是誰，自己不去核對密碼。
 
