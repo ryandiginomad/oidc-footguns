@@ -8,6 +8,18 @@ Nine of them follow. Each is a place where code that compiles, runs, and survive
 
 Every one is answered here by a test that fires the attack at the shipped code and demands a refusal. The adversarial tests live in three files. `internal/oauth/attack_test.go` holds seven, all aimed at the flow engine; `internal/oauth/refresh_attack_test.go` and `internal/clientcreds/attack_test.go` hold the rest. Unit tests sit beside the package they cover, and `go test ./...` runs everything against the mock provider in `internal/mockidp`, which signs its tokens with a real RSA key. When a test below says a forgery was rejected, a live signature check over a live JWKS did the rejecting.
 
+| Footgun | Proven by |
+|---|---|
+| [1. CSRF on the callback](#footgun-1-csrf-on-the-callback) | `TestAttack_stateMismatchRejected` |
+| [2. id_token replay](#footgun-2-id_token-replay) | `TestAttack_replayedNonceRejected` |
+| [3. PKCE downgrade](#footgun-3-pkce-downgrade) | `TestAttack_wrongPKCEVerifierRejected` |
+| [4. Mix-up attack](#footgun-4-the-mix-up-attack) | `TestAttack_issMismatchRejected` |
+| [5. id_token forgery](#footgun-5-id_token-forgery) | `TestAttack_forgedSignatureRejected` |
+| [6. Tokens at rest](#footgun-6-tokens-at-rest) | `TestSave_overwritesPreexistingLoosePermsTo0600` |
+| [7. Open redirect](#footgun-7-open-redirect) | `TestAllowlist_exactMatchOnly` |
+| [8. M2M token as a user login](#footgun-8-an-m2m-token-mistaken-for-a-user-login) | `TestResult_hasNoUserIdentity` |
+| [9. Stale refresh reuse](#footgun-9-stale-refresh-token-reuse) | `TestAttack_staleRefreshRejected` |
+
 ---
 
 ## Footgun 1: CSRF on the callback
@@ -30,11 +42,9 @@ Chapter 0 walked an attacker through that handler with a code from his own accou
 
 Look at what the handler is missing and where the missing thing was supposed to come from. `conf.AuthCodeURL(state)` in `golang.org/x/oauth2` takes a `state` argument, so plenty of clients do generate one and do send it. The library attaches it to the redirect and then forgets it exists. `Exchange` has no `state` parameter, no variant that takes one, and no way to know a callback ever happened. Whatever you generated, comparing it is a line you write yourself or a line that is simply absent.
 
-`internal/oauth` writes it. `Flow.Start` draws the value from `state.NewRandomString`: 32 bytes out of `crypto/rand`, encoded to 43 base64url characters. `Flow.Finish` then runs `state.ConstantTimeEqual(req.State, cb.State)` as its second act, after surfacing an authorization error and before anything else. `CheckIssuer` has not run. `Exchange` has not run. A forged callback dies holding an unredeemed code, and the failure reads `state mismatch: possible CSRF`.
+Chapter 1 already took `internal/state` apart, generation and constant-time comparison and the length caveat in its doc comment, so none of that needs repeating. What it did not say is where the comparison sits. `Flow.Finish` runs it second, after surfacing an authorization error and before `CheckIssuer`, before `Exchange`, before the code is touched at all. A forged callback dies holding an unspent code.
 
-The comparison wraps `crypto/subtle.ConstantTimeCompare` so a wrong guess costs the same time no matter how many leading bytes matched. Its doc comment declines to overclaim: lengths that differ short-circuit, so the length leaks even though the content does not.
-
-`TestAttack_stateMismatchRejected` (`internal/oauth/attack_test.go:37`) drives a real `/authorize`, takes the callback that comes back, overwrites `cb.State` with `"tampered-state"`, and demands an error from `Finish`. Underneath it, `TestConstantTimeEqual` (`internal/state/state_test.go:25`) pins the comparator, including the case where one input is a prefix of the other.
+Drive a real `/authorize`, take the callback that comes back, overwrite `cb.State` with `"tampered-state"`, and demand an error out of `Finish`: that is `TestAttack_stateMismatchRejected`, at `internal/oauth/attack_test.go:37`. Underneath it sits `TestConstantTimeEqual` (`internal/state/state_test.go:25`), which pins the comparator down to the case where one input is a prefix of the other.
 
 ---
 
@@ -60,7 +70,7 @@ Where can he submit it? Any surface that accepts an `id_token` your own back cha
 
 `Flow.Start` generates that nonce from the same 256-bit source as `state` and threads it through `oidc.Nonce`. `Flow.Finish` calls `oidcverify.CheckNonce(req.Nonce, idt.Nonce)` after `verifier.Verify` has returned and never before, because until the signature is confirmed the claim is a string an attacker chose. `CheckNonce` refuses an empty value on either side with `nonce missing: cannot confirm replay protection`. Absence is a failure, not an agreement.
 
-`TestAttack_replayedNonceRejected` (`internal/oauth/attack_test.go:84`) runs the flow up to the callback and then sets `req.Nonce` to `"a-different-nonce-than-the-token-carries"`, standing in for a token bound to some other request. The token in that test is genuine, freshly minted, correctly signed, and correctly addressed. Wrong binding alone stops the flow. `TestCheckNonce` (`internal/oidcverify/oidcverify_test.go:5`) covers the empty-value half.
+A token that is genuine, freshly minted, correctly signed, and correctly addressed to you still gets refused the moment its nonce belongs to some other request (`TestAttack_replayedNonceRejected`, `internal/oauth/attack_test.go:84`, which runs the flow to the callback and then swaps `req.Nonce` for `"a-different-nonce-than-the-token-carries"`). Wrong binding alone stops the flow. `TestCheckNonce` in `internal/oidcverify/oidcverify_test.go:5` covers the empty-value half.
 
 ---
 
@@ -106,7 +116,11 @@ sequenceDiagram
 
 `internal/pkce` answers the parts of that it can reach. `New()` returns a `Pair` whose `Method` is the literal `"S256"`, and no argument, option, or second constructor anywhere in the package produces anything else. The hashing goes to `oauth2.GenerateVerifier` and `oauth2.S256ChallengeFromVerifier`. `Flow.Start` attaches the challenge with `oauth2.S256ChallengeOption(p.Verifier)` and `Flow.Finish` returns the raw verifier with `oauth2.VerifierOption(req.Verifier)`.
 
-Be clear about what that buys, because the diagram above still works against an S256-only client. The enforcement lives at the Authorization Server, which trusts whatever method the request named, and the security best-current-practice for OAuth now tells servers to require S256 for exactly this reason. Deleting `plain` from your side removes two things you control: the branch that hands an attacker the downgrade without him lifting a finger, and the configuration flag somebody flips at three in the morning to make a broken client work again.
+Be clear about what that buys, because the diagram above still works against an S256-only client. Enforcement lives at the Authorization Server, and there are two ways to reach a downgrade. The spec closes one of them for you.
+
+RFC 9700, the OAuth 2.0 security best-current-practice, keeps the two obligations apart. Clients SHOULD use S256, described there as the only method that avoids exposing the verifier. Servers MUST support PKCE, and MUST check the presented verifier against the challenge and method they recorded when they issued the code. That second requirement kills the cheaper attack, in which someone holding your code and your S256 challenge simply claims `plain` at the token endpoint and offers the challenge back as the verifier. It does nothing about the diagram above, where the recorded method really is `plain` because the request was rewritten before it ever arrived.
+
+Neither RFC 9700 nor the OAuth 2.1 drafts forbid `plain` outright; the drafts still allow it for clients that cannot compute SHA-256, with the server opting in. So deleting it from your side removes the two things you do control: the branch that hands an attacker the downgrade without him lifting a finger, and the configuration flag somebody flips at three in the morning to make a broken client work again.
 
 `TestNewPair_challengeIsS256OfVerifier` (`internal/pkce/pkce_test.go:8`) checks the method string and then checks the thing that actually distinguishes the two methods, asserting the challenge is not equal to the verifier. `TestChallengeMatchesRFC7636Vector` (`internal/pkce/pkce_test.go:38`) pins the derivation to the official vector in Appendix B, so a hash that is present but quietly wrong gets caught too. At the flow level, `TestAttack_wrongPKCEVerifierRejected` (`internal/oauth/attack_test.go:117`) lets the flow reach a legitimate callback, swaps `req.Verifier` for a string that does not match the challenge already sent, and asserts the exchange fails.
 
@@ -150,7 +164,7 @@ RFC 9207 fills in the blank by having the Authorization Server put `iss` on the 
 
 The middle refusal is the interesting one and it has a bill attached. A provider that has not implemented RFC 9207 sends no `iss`, and this client stops dead, so adding one fails loudly during integration. The alternative is a quiet hole in production that nobody meets until somebody attacks it. Treating a missing security parameter as a reason to halt is the habit to copy out of this file.
 
-`TestAttack_issMismatchRejected` (`internal/oauth/attack_test.go:46`) walks the flow to a legitimate callback and then sets `cb.Iss` to `"https://evil.example"`, leaving `state` untouched and matching, the exact condition a mix-up produces. `TestCheckIssuer` (`internal/oidcverify/oidcverify_test.go:24`) covers the two missing-value refusals.
+The condition a mix-up produces, a callback whose `state` still matches while its `iss` reads `https://evil.example`, is what `TestAttack_issMismatchRejected` builds at `internal/oauth/attack_test.go:46`, and `Finish` refuses it. The other two refusals, an unconfigured issuer and an absent `iss`, are covered by `TestCheckIssuer` over in `internal/oidcverify/oidcverify_test.go:24`.
 
 ---
 
@@ -210,11 +224,11 @@ Suppose every check so far passes. The flow is clean, the `id_token` verified, a
 
 Every other account on the machine can read that file. So can the backup agent, the log shipper, and the crash reporter that helpfully attaches the working directory.
 
-`internal/tokenstore` writes to a temp file in the same directory, calls `Chmod(0o600)` explicitly in case a umask had opinions, and renames it into place. The result is `0600` even when the target already existed with looser permissions, and a crash leaves you the old file or the new one with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
+Saving through `internal/tokenstore` goes the long way round: a temp file in the same directory, an explicit `Chmod(0o600)` in case a umask had opinions, then a rename into place. The result is `0600` even when the target already existed with looser permissions, and a crash leaves you the old file or the new one with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
 
 Its own doc comment names the ceiling on all of this: an OS keychain is the stronger production answer, and a `0600` file is a documented trade for a demo that has to run identically on three operating systems with nothing installed.
 
-`TestSave_overwritesPreexistingLoosePermsTo0600` (`internal/tokenstore/tokenstore_test.go:52`) pre-creates the target at `0644`, saves over it, and asserts `0600`, proving the rename path repairs an already-exposed file and does not inherit its mode. `TestLoad_refusesInsecurePerms` (`internal/tokenstore/tokenstore_test.go:37`) chmods a good file to `0644` and asserts `Load` errors.
+A file that already existed at `0644` comes back out of `Save` at `0600`, which is how you know the rename path repairs an exposed file and does not inherit its mode (`TestSave_overwritesPreexistingLoosePermsTo0600`, `internal/tokenstore/tokenstore_test.go:52`). A good file chmodded to `0644` makes `Load` error instead of reading it (`TestLoad_refusesInsecurePerms`, same file, line 37).
 
 ---
 
@@ -234,7 +248,7 @@ if !strings.HasPrefix(uri, "https://app.example/callback") {
 
 > ⚠️ **Honest limitation.** The allowlist is built and unit-tested. It is not wired into the flow engine. `internal/oauth` uses a fixed loopback `redirect_uri` and leans on the provider's own registered-redirect match, the package doc at the top of `flow.go` says so in as many words, and the README carries it as a known limitation. Read it as a component ready to adopt, not as a guard currently standing.
 
-`TestAllowlist_exactMatchOnly` (`internal/redirect/redirect_test.go:5`) registers one URI, confirms it is allowed, then feeds six near misses through: the `../evil` traversal, the `callback.evil.com` suffix, the substring embed, a `?next=evil` tack-on, an `https` swapped in for `http`, and the empty string. Each one is refused.
+Register one URI, confirm it is allowed, then push six near misses at it: the `../evil` traversal, the `callback.evil.com` suffix, the substring embed, a `?next=evil` tack-on, an `https` swapped in for `http`, and the empty string. Every one is refused. That whole battery is `TestAllowlist_exactMatchOnly`, at `internal/redirect/redirect_test.go:5`.
 
 ---
 
@@ -244,19 +258,19 @@ Tests green, six months in production, no incident reported. The interactive log
 
 Trace how it gets there.
 
-Your API supports service accounts, so a partner's backend holds a `client_id` and `client_secret` and runs the Client Credentials grant against the same Authorization Server your users sign in through. Nothing there is a mistake, and no human appears anywhere in it. No browser opens, no consent is given, and no `id_token` comes back, because there is nobody for one to describe.
+Your API supports service accounts, so a partner's backend holds a `client_id` and `client_secret` and runs the Client Credentials grant against the same Authorization Server your users sign in through. Nothing there is a mistake. Why that exchange yields no `id_token` was chapter 1's closing point; what matters here is that it still yields an access token, and access tokens from one issuer all look alike.
 
 Then the mobile team needs a session endpoint. They post an access token to `/session`, the backend introspects it, and the answer contains a `sub`, so the handler builds a session from that `sub`. It works on the first try with real users, and it ships.
 
 The partner's service token is a valid access token from the same issuer. Post it to `/session`. Plenty of providers put the client identifier in `sub` for client-credentials tokens, so introspection answers with something like `svc-partner-batch`, your handler creates a session for it, and every permission your session layer grants now belongs to a principal that was provisioned to read every tenant's data on a nightly batch schedule. Whoever holds that client secret, a CI runner, a config repo, an environment variable baked into an image, can mint that token whenever they want. No user ever consented, and nothing in the session layer can tell.
 
-`internal/clientcreds` removes the raw material. Its `Result` carries `AccessToken`, `TokenType`, and `Expiry`. There is no `Subject`, no `IDToken`, no claims map, and therefore nothing in the return value to build a session out of.
+`internal/clientcreds` cannot fix that `/session` handler, which lives in another service and was written by people who have not read this package. All it can do is refuse to be the place the identity came from. The shape of its `Result` was on display back in chapter 1; the argument for building a type that way is that it leaves no raw material behind. A warning in a doc comment is the thing that gets skipped by whoever is wiring up an endpoint at speed.
 
-The cost lands on the legitimate case, and you should see it before copying the type. A caller with a good reason to know which machine is calling gets nothing from `Result` either, and has to introspect the token or read its claims through some other path. Making the useful case slightly inconvenient is what buys making the dangerous one unreachable.
+The cost lands on the legitimate case, and you should see it before copying the type. A caller with a good reason to know which machine is calling gets nothing from `Result` either, and has to go to introspection or the token's own claims. Making the useful case slightly inconvenient is what buys making the dangerous one unreachable.
 
 What defends that path is a field that does not exist. No code runs, nothing can be misconfigured, and the guarantee survives right up until someone adds a convenience field in a hurry. So a test stands over the absence.
 
-`TestResult_hasNoUserIdentity` (`internal/clientcreds/attack_test.go:36`) reflects over the struct and fails if `IDToken`, `Subject`, `IDTokenClaims`, or `User` ever appears on it. It is a test about a type's shape, and it fires on the pull request that adds the field instead of on the incident that follows. `TestAttack_wrongSecretRejected` (`internal/clientcreds/attack_test.go:13`) covers the other half of the grant, confirming a wrong `client_secret` fails closed.
+Reflection is how you assert the absence of a field, and `TestResult_hasNoUserIdentity` at `internal/clientcreds/attack_test.go:36` walks the struct and fails if `IDToken`, `Subject`, `IDTokenClaims`, or `User` ever shows up on it. A test about a type's shape fires on the pull request that adds the field, months ahead of the incident it would have caused. Earlier in the same file, at line 13, `TestAttack_wrongSecretRejected` covers the other half of the grant: a wrong `client_secret` fails closed.
 
 ---
 
