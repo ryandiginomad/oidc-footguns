@@ -2,229 +2,109 @@
 prev: [« 02-footguns](./02-footguns.md) · [index](../README.md) · [next: glossary »](./glossary.md)
 **English** · [繁體中文](../zh-Hant/03-architecture.md) · [简体中文](../zh-Hans/03-architecture.md)
 
-# Chapter 3 — Architecture: how the code is put together
+# Chapter 3: How the code is laid out
 
-Chapters 1 and 2 answered *what* OAuth/OIDC are and *why* each defence exists. This
-chapter answers a different question: **if you opened this repo cold, how would you
-find your way around, and why is the code carved up the way it is?**
+Every check in chapter 2 could have gone into one function. Generate the values, build the URL, catch the callback, compare, exchange, verify, save the tokens. Three hundred lines in a single file, and every test in the suite would still pass.
 
-The short version: the project is a single OAuth/OIDC **Client** (relying party),
-and every security-relevant decision has been given its own small package so that
-the decision is easy to *find*, easy to *test in isolation*, and hard to get
-*accidentally* wrong. A footgun you can only see by reading three files scattered
-across a 500-line function is a footgun waiting to happen; a footgun that lives in
-`internal/pkce` with its own test file is one you can reason about.
+Come back to that file in six months with one question: is the nonce still being compared? Nothing smaller than the whole function answers it. The comparison you are hunting sits as one `if` in the middle of exchange plumbing, and if a refactor dropped it last March, the screen looks exactly as it did before. All nine holes in chapter 2 share that property. Each is invisible at the precise spot where it is missing, and the test that would have caught the deletion is the one nobody thought to write.
 
-If you remember one sentence from this chapter: **the flow engine
-(`internal/oauth`) is the conductor; every other `internal/*` package is one
-instrument it plays, and the genuinely dangerous cryptography is handed off to a
-maintained library on purpose.**
-
----
-
-## 1. The client (relying party) structure
-
-Everything here is a *client*. There is no product server, no user database, no
-web framework — just the code that correctly drives an authorization-code + PKCE
-flow (and a machine-to-machine flow) and safely handles what comes back. That
-narrow focus is why the layout is small enough to hold in your head.
-
-Here is the whole tree, with the one-line job of each piece:
+So the code is cut the other way. One decision per package, a test file beside each, and a single engine that calls them in a fixed order. `internal/pkce` runs to twenty-seven lines including its imports and doc comments. It is a package anyway, because a defence with an address is a defence somebody can go and check on.
 
 ```
-cmd/oauthclient/         entry point — wires everything together, runs the demo
+cmd/oauthclient/   entry point: wires the parts together, runs the demo
 internal/
-  oauth/                 the flow engine (Start / Finish / Refresh) — the conductor
-  state/                 unguessable random values + constant-time compare
-  pkce/                  S256-only PKCE pairs (no 'plain' — the downgrade isn't reachable)
-  oidcverify/            the caller-side checks go-oidc does NOT do (nonce, callback iss)
-  tokenstore/            token-at-rest: atomic 0600 file, refuses insecure perms
-  clientcreds/           machine-to-machine grant — deliberately returns NO id_token
-  provider/              pre-built Flow config for real providers (e.g. Google), env creds
-  redirect/              exact-match redirect_uri allowlist (see §4 — not yet wired in)
-  mockidp/               a real, signing OIDC provider used only for demo + hermetic tests
+  oauth/           the flow engine: Start / Finish / Refresh
+  state/           256-bit random values, constant-time comparison
+  pkce/            S256-only verifier/challenge pairs
+  oidcverify/      the two checks go-oidc leaves to its caller
+  tokenstore/      atomic 0600 token file, refuses loose permissions
+  clientcreds/     machine-to-machine grant, carries no id_token
+  provider/        Google's endpoints, credentials from the environment
+  redirect/        exact-match redirect_uri allowlist (not wired in, see §4)
+  mockidp/         a signing OIDC provider for the demo and the tests
 ```
 
-### `cmd/oauthclient` — the entry point and wiring
-
-`main.go` is the only place where all the parts are assembled, and reading it is
-the fastest way to understand the runtime shape. It has two modes, selected by a
-flag:
-
-- `-mode authcode` (default) runs the full browser flow: it starts the in-process
-  mock provider, builds a `coreos/go-oidc` verifier against it, opens a localhost
-  callback server on a **random** port (`127.0.0.1:0`), opens the browser to the
-  authorization URL, waits for the redirect, then calls the flow engine and saves
-  the tokens.
-- `-mode m2m` runs the Client Credentials grant against the same mock provider
-  configured as a confidential client — no browser, no user, no `id_token`.
-
-Two details in `main.go` are worth noticing because they reflect the project's
-values rather than being incidental:
-
-1. **Secrets are masked when printed.** A tiny `mask()` helper turns
-   `access-abc…xyz` into `abc…xyz` so the demo can narrate every step without a
-   real token ever landing intact in your terminal scrollback or a screen
-   recording.
-2. **The callback handler is non-blocking.** A stray second callback (a refresh,
-   a double-click) must never wedge the handler goroutine, so it does a
-   `select { case ch <- …: default: }` send and moves on.
-
-Everything security-critical, though, lives *below* `main.go` in `internal/`. The
-entry point only wires; it does not itself decide anything about security.
-
-### `internal/oauth` — the flow engine (the conductor)
-
-This is the heart of the project. `flow.go` defines three types that model the
-lifecycle of one flow:
-
-- **`Flow`** — the *static* configuration for one client: `ClientID`,
-  `ClientSecret`, `AuthURL`, `TokenURL`, `RedirectURI`, `Scopes`, and the expected
-  `Issuer`. Build it once, reuse it.
-- **`Request`** — the *per-flow* state that must survive between the redirect out
-  and the redirect back: the `State`, `Nonce`, and PKCE `Verifier` generated for
-  *this* login attempt, plus the `AuthCodeURL` to send the user to. This is
-  precisely the "remember what I sent so I can check what comes back" state that
-  the `state` and `nonce` defences depend on.
-- **`Result`** — the outcome of a completed flow: the tokens plus the verified
-  `Subject`.
-
-The engine exposes three methods, and reading them in order *is* reading the flow
-from Chapter 1:
-
-- **`Start()`** asks `internal/state` for a fresh `state` and `nonce`, asks
-  `internal/pkce` for an S256 pair, and uses `x/oauth2` to assemble the
-  authorization URL with all three baked in.
-- **`Finish()`** runs the checks in a deliberate order — reject on an
-  authorization error, compare `state` (constant-time), check the callback `iss`,
-  *then* exchange the code (sending the PKCE verifier), *then* verify the
-  `id_token` signature via go-oidc, and *finally* check the `nonce`. The ordering
-  is not cosmetic: cheap request-binding checks that need no network run before the
-  token exchange, and the nonce check runs only *after* the signature is proven
-  genuine (checking a claim on an unverified token would be meaningless).
-- **`Refresh()`** exchanges a refresh token for a new access token and **adopts any
-  rotated refresh token** the provider returns — the caller is told, in the type's
-  doc comment, to persist the new one and discard the old, because reusing a
-  rotated token is exactly the signal a provider uses to detect theft.
-
-The flow engine does not *implement* the individual defences; it *orchestrates*
-them. Each check it calls is one line delegating to a focused package below.
-
-### The single-responsibility defence packages
-
-Each of these is small on purpose. Small enough that its whole surface fits in one
-screen, and its test file can exhaustively cover the pass path *and* every reject
-path.
-
-- **`internal/state`** — generates cryptographically random strings carrying 256
-  bits of entropy (32 bytes, base64url) for both `state` and `nonce`, and provides
-  `ConstantTimeEqual`, a timing-safe comparison built on `crypto/subtle`. Both the
-  `state` check in the flow engine and the `nonce`/`iss` checks in `oidcverify`
-  route through this one comparison so the timing-safety property is guaranteed in
-  a single place rather than re-implemented (and mis-implemented) per call site.
-- **`internal/pkce`** — produces **S256-only** verifier/challenge pairs using the
-  official `x/oauth2` helpers. There is deliberately *no* `plain` option in the API
-  at all; the downgrade footgun from Chapter 2 isn't defended against so much as
-  made **structurally unreachable** — you cannot ask this package for the insecure
-  variant because it doesn't exist.
-- **`internal/oidcverify`** — the two checks the JWT library leaves to *you*:
-  `CheckNonce` (does the `nonce` claim in the verified `id_token` match the one I
-  generated for this request?) and `CheckIssuer` (does the callback's `iss`
-  parameter match the issuer I started with — RFC 9207 mix-up defence?). Both
-  **reject empty values**: a missing nonce or missing `iss` means the protection is
-  *absent*, which is treated as a failure, not a pass.
-- **`internal/tokenstore`** — token-at-rest handling. `Save` writes to a temp file
-  in the same directory (created `0600`), `chmod`s it explicitly to dodge umask
-  quirks, and `rename`s it into place — so the result is **atomically** `0600` even
-  if a looser file existed before, and a crash never leaves a half-written token
-  file. `Load` refuses outright to read a token file whose permissions are looser
-  than `0600` (fail-closed — see §3).
-- **`internal/clientcreds`** — the machine-to-machine Client Credentials grant. The
-  design *is* the lesson: its `Result` type has **no `Subject` and no `IDToken`
-  field**. Because there is no user in this grant, there is nothing that could be
-  mistaken for a login. The "authorization vs. authentication" distinction from
-  Chapter 1 is enforced here by the *type signature*, not by a comment asking you
-  to be careful.
-- **`internal/provider`** — builds a ready-to-use `oauth.Flow` for a real provider
-  (Google's stable endpoints are hardcoded). Credentials are read **only from the
-  environment**, and a missing one returns an error instead of a half-configured
-  flow (fail-closed — see §3).
-- **`internal/redirect`** — an **exact-match** `redirect_uri` allowlist (prefix and
-  substring matching are bypassable and deliberately not offered). It is fully
-  implemented and unit-tested, but is honestly **not yet wired into the flow
-  engine** — see §4.
-
-### `internal/mockidp` — the provider that makes it all self-contained
-
-`mockidp` is not part of the client; it plays the **Authorization Server** so the
-whole thing runs and tests with zero external setup. It is a genuinely correct
-minimal provider: it generates a per-process RS256 key, signs real `id_token` JWTs,
-and publishes a discovery document *and* a JWKS endpoint so that the *real*
-`coreos/go-oidc` verifier can fetch its public key and validate tokens exactly as
-it would against Google. It also enforces PKCE on the token endpoint and rotates
-refresh tokens, so the adversarial tests have a real counterpart to push against.
-Its role in the architecture is covered in §3.
+No product server in that list. No user database, no session layer, no web framework. What is here is a client in OAuth's sense: the app that drives the flow and handles what comes back.
 
 ---
 
-## 2. What's hand-written vs. what's delegated
+## 1. The parts, one at a time
 
-The most important architectural decision in the whole project is **what *not* to
-write.** A security client is full of code you should never author yourself, and
-full of code that only *you* can author because it depends on your application's
-context. Drawing that line correctly is the difference between a safe client and a
-subtly broken one.
+### `cmd/oauthclient`, where the wiring lives
 
-The rule this project follows:
+Its package comment gives you the runtime shape in a sentence: it "runs an authorization-code + PKCE OIDC flow (default) or a Client Credentials machine-to-machine flow (`-mode m2m`) against the built-in mock provider, printing each step with secrets masked."
 
-> Delegate the cryptography and the standardised, context-free verification to a
-> maintained library. Hand-write only the request-binding checks that the library
-> *cannot* do for you because they depend on state only your client holds.
+The default mode starts that provider, builds a `coreos/go-oidc` verifier against it, opens a callback listener on `127.0.0.1:0` so the operating system picks a free port, sends the browser to the authorization URL, and hands whatever comes back to the flow engine. `-mode m2m` skips nearly all of it. No listener, no browser, no user, and no `id_token` at the end of it.
 
-### Delegated to `coreos/go-oidc` (and `x/oauth2`)
+Two habits in `main.go` generalise past this demo.
 
-- **`id_token` signature verification** — fetching the provider's JWKS, matching
-  the key ID, and checking the RSA/EC signature. This is where hand-rolled crypto
-  goes to die: subtle mistakes (accepting `alg: none`, confusing signing and
-  verification keys, mishandling key rotation) are silent and catastrophic.
-- **Standard claim verification** — `aud`, `iss`, and `exp` on the `id_token`
-  itself. In the flow engine this is a single `verifier.Verify(ctx, rawID)` call;
-  a failure of any kind returns an error and the flow stops.
-- **The code exchange, PKCE encoding, and refresh mechanics** — `golang.org/x/oauth2`
-  builds the authorization URL, performs the `/token` exchange, encodes the S256
-  PKCE parameters, and drives the refresh-token `TokenSource`. `clientcreds`
-  likewise uses the library's `clientcredentials` helper for the M2M grant.
+Secrets are masked on the way to the terminal. `mask()` keeps the first four characters and the last four, and anything eight characters or shorter comes back as `********` rather than as a hint. That lets the demo narrate every step of a real flow without leaving a usable token in your scrollback or in a screen recording.
 
-Delegating these is not laziness — it is the *safer* choice. A maintained library
-gets security fixes; your fork of its crypto does not.
+The callback handler never blocks. It sends into a buffered channel of size one inside a `select` with a `default` branch, so a stray second callback (a refresh, or a link preview bot fetching the URL) gets dropped instead of parking a goroutine for the life of the process.
 
-### Hand-written in this repo
+One expectation about entry points breaks here, and saying so is cheaper than writing around it. `main.go` does make a security decision: `provider.Verifier(&oidc.Config{ClientID: clientID})` fixes the audience this client will accept, and it sits in the wiring layer rather than in the engine so that tests can inject a verifier of their own. Chapter 2 took that trade apart from the defence side. The same layer carries no test file at all; `go test ./...` prints `no test files` for `cmd/oauthclient`, and everything the suite exercises lives under `internal/`.
 
-These are the checks a library *cannot* do for you, because they compare what came
-back against state that only your client generated for this specific login:
+### `internal/oauth`, the engine
 
-- **`nonce` binding** (`oidcverify.CheckNonce`) — go-oidc will confirm the token is
-  genuine and unexpired, but only *you* know which nonce you put in *this* request.
-  Binding the verified token to your request is the caller's job.
-- **Callback `iss` check** (`oidcverify.CheckIssuer`, RFC 9207) — a mix-up defence
-  that compares the issuer in the redirect against the one you started with. Again,
-  only your client knows which AS it intended to talk to.
-- **`state` / CSRF** (`state` + the compare in the flow engine) — generated before
-  the redirect, checked on the callback. Pure client-side state.
-- **PKCE as S256-only** (`pkce`) — the library *can* encode `plain`; the safety
-  decision to *never* offer it is the hand-written part.
-- **Token-at-rest** (`tokenstore`) — how and where tokens are persisted is entirely
-  the client's responsibility; no OAuth library does this for you.
+151 lines and five types, three of which carry the state of one login. The split between those three is most of the design.
+
+`Flow` holds what stays still: client id, optional secret, the two endpoint URLs, the redirect URI, the scopes, and the issuer you expect. Build it once and reuse it for every login.
+
+Then the part that cannot stay still:
+
+```go
+// Request is the per-flow state we must remember between Start and Finish.
+type Request struct {
+	State       string
+	Nonce       string
+	Verifier    string
+	AuthCodeURL string
+}
+```
+
+Four fields, and three of them are secrets generated for one login attempt. This struct is the answer to a question every real client has to face at the redirect: what do I have to store, and where, so that I still have it when the browser comes back? Lose `State` and there is nothing to compare a callback against. Lose `Verifier` and the exchange cannot complete. A signed temporary cookie works, and so does a short-lived server-side record. The engine takes no view on which, and by naming the four values it makes the storage question impossible to skip by accident.
+
+`Result` closes the loop with the tokens plus `Subject`, and that subject is read out of the verified `id_token` rather than out of anything the callback carried.
+
+Its three exported methods read as the flow from chapter 1. `Start` asks `internal/state` for a fresh `state` and `nonce`, asks `internal/pkce` for an S256 pair, and lets `x/oauth2` assemble the authorization URL around them. `Finish` performs seven steps whose order was chosen twice over: the local checks that cost nothing run before the network round trip, so a forged callback dies holding an unspent code, and the nonce comparison runs after signature verification, because until then the claim is a string an attacker supplied. `Refresh` adopts whatever refresh token the provider sends back, and the doc comment on `RefreshResult` puts the obligation in capitals, telling callers they MUST persist the new token and discard the one they handed in.
+
+Each of those seven steps is a line handing the work somewhere else, which is why the body of `Finish` reads like a checklist rather than like an algorithm.
+
+### The defence packages
+
+The remaining seven packages are each small enough to hold in view at once, and each is imported by as few things as possible. `internal/oauth` is the only package that pulls in three of them. Below it the graph goes nearly flat: `oidcverify` imports `state`, and no other defence package imports another. That flatness is the point of the carving. A package that knows about one decision cannot quietly change a second one.
+
+Randomness and comparison both live in `internal/state`, all 29 lines of it. `NewRandomString` draws 32 bytes from `crypto/rand` and base64url-encodes them, giving 256 bits of entropy in a 43-character string, and the same function serves `state` and `nonce` because the requirement is identical. `ConstantTimeEqual` wraps `crypto/subtle`. Its doc comment declines to oversell the result, recording that a length mismatch short-circuits, so the length of the compared values is not protected.
+
+PKCE gets a package for a reason unrelated to its size. `New()` returns a `Pair` whose `Method` is the literal `"S256"`, and the string `plain` appears in `internal/pkce` exactly once, in the package doc, warning you off it. There is no argument, option, or second constructor that produces the weak variant, so the downgrade in chapter 2's footgun 3 has nothing to reach for in here.
+
+The two checks `coreos/go-oidc` will not perform are the whole of `internal/oidcverify`, 39 lines for two functions. Between them they return five error strings, and the strings are the specification: `nonce missing: cannot confirm replay protection`, `nonce mismatch: possible id_token replay`, `issuer not configured: cannot verify callback iss`, `iss missing from callback: cannot defend against mix-up`, and `iss mismatch: possible mix-up attack`. Both functions route their comparison through `state.ConstantTimeEqual`, so the timing-safe property is guaranteed in one place rather than reimplemented per call site.
+
+Filesystem work is quarantined in `internal/tokenstore`. `Save` writes a temp file in the target directory, chmods it to `0600` explicitly in case a umask had opinions, and renames it into place, which leaves the result at `0600` even when a looser file was already sitting there and never leaves a half-written token file behind after a crash. The refusal on the way back in is one line of mode arithmetic, `if perm := fi.Mode().Perm(); perm&0o077 != 0`, and the error it returns names the mode it found.
+
+One package defends with a field that does not exist. `clientcreds.Result` carries `AccessToken`, `TokenType`, and `Expiry`, and chapter 2 walked the incident that absence prevents. Structurally the interesting part is that the guarantee costs no runtime: nothing executes, nothing can be misconfigured, and the only way to lose it is for somebody to add the field. Which is why a test walks the struct by reflection and fails if one appears.
+
+Real-world configuration is `internal/provider`'s single job. Three constants pin Google's issuer, authorization endpoint, and token endpoint; the client id and secret are read from `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` and from nowhere else; and if either is unset the function hands back an error rather than a half-configured `Flow` that would go on to attempt an unauthenticated request.
+
+Last comes `internal/redirect`, 26 lines implementing an exact-match allowlist, tested against six near misses, and imported by no non-test file in the repository. Section 4 says what that means.
+
+### `internal/mockidp`, the other side of the wire
+
+It plays the Authorization Server, and it exists so that `go run ./cmd/oauthclient` and `go test ./...` both work on a machine with no accounts, no credentials, and no network.
+
+`Handler()` registers four routes: `/.well-known/openid-configuration`, `/jwks`, `/authorize`, and `/token`. Behind them sits a 2048-bit RSA key minted per process, real JWTs signed with `go-jose`, PKCE enforced at the token endpoint against the challenge captured at `/authorize`, and refresh-token rotation on every use. Publishing a JWKS is what makes the rest honest. The verifier running against this provider is the same `coreos/go-oidc` code that would run against Google, fetching a key over HTTP and checking a signature it has never seen before.
+
+Here is the whole graph, dependencies drawn as they appear in the imports:
 
 ```mermaid
 flowchart TD
   cmd["cmd/oauthclient<br/>entry point · wiring · demo"]
 
-  subgraph engine["internal/oauth — flow engine (conductor)"]
+  subgraph engine["internal/oauth: the flow engine"]
     oauth["Start / Finish / Refresh"]
   end
 
-  subgraph handwritten["hand-written defences"]
+  subgraph handwritten["written in this repo"]
     state["internal/state<br/>random + constant-time compare"]
     pkce["internal/pkce<br/>S256-only pair"]
     oidcverify["internal/oidcverify<br/>nonce + callback iss"]
@@ -237,7 +117,7 @@ flowchart TD
     xoauth["golang.org/x/oauth2<br/>code exchange · PKCE encode · refresh"]
   end
 
-  clientcreds["internal/clientcreds<br/>M2M grant — NO id_token"]
+  clientcreds["internal/clientcreds<br/>M2M grant, no id_token"]
   provider["internal/provider<br/>real-provider config · env creds"]
   mockidp["internal/mockidp<br/>demo + hermetic-test provider"]
 
@@ -256,110 +136,122 @@ flowchart TD
   oidcverify --> state
   clientcreds --> xoauth
 
-  redirect -. not yet wired in §4 .-> oauth
+  redirect -. not wired in, see §4 .-> oauth
 ```
 
-The dashed line from `redirect` to the engine is drawn honestly: the allowlist
-exists and is tested, but the engine does not yet call it (§4).
+The dashed arrow at the bottom is drawn dashed on purpose. Every other edge in that picture is an import statement you can grep for.
 
 ---
 
-## 3. Design decisions
+## 2. What is written here, and what is borrowed
 
-Two decisions shape how the whole thing behaves, and both are worth stating
-plainly because they are easy to get wrong in a real codebase.
+The `id_token` signature check is one library call. The two comparisons standing next to it are 39 hand-written lines in a package of their own. The rule that draws the line is short enough to memorise:
 
-### The mock provider keeps the tests hermetic
+> Delegate the cryptography and the standard, context-free claim checks. Write by hand only the comparisons that need a value your own client generated and nobody else has.
 
-`internal/mockidp` exists so that **the automated test suite never touches the
-network.** A test that depends on `accounts.google.com` is slow, flaky, needs
-secrets in CI, and breaks when someone else's service has a bad day — and worse, a
-green run tells you as much about Google's uptime as about your own code.
+### Why the signature check is not written here
 
-The clever part is that the mock is not a stub returning canned strings. It is a
-*real* signing provider: it mints an RSA key, signs genuine JWTs, and serves a JWKS
-endpoint. That means the end-to-end test drives the **real** `coreos/go-oidc`
-verifier — the exact code that runs against Google — through the exact same
-signature-and-claims path. The adversarial tests can then use the mock's exposed
-`SignIDToken` to *forge* tokens (wrong audience, replayed nonce, bad issuer) and
-assert the client rejects every one. You get the fidelity of testing against a live
-provider with none of the fragility. The one thing that *isn't* auto-tested is the
-real Google endpoint itself — which is deliberate, and covered honestly in §4.
+Verifying a signature sounds like one job. Chapter 2 counted five separate ways to introduce a vulnerability inside it: JWKS caching, key rotation, algorithm allowlisting, `kid` selection, and constant-time comparison. Get the algorithm handling wrong and the failure announces itself as a successful login, which is the worst error report a security check can produce.
 
-### Fail-closed everywhere
+So `Flow.Finish` calls `verifier.Verify(ctx, rawID)` and returns whatever error comes out, unchanged. Signature, `aud`, `iss`, and `exp` all land in that one branch.
 
-When something required is missing or looks wrong, the code **fails loudly rather
-than limping along in a degraded, insecure state.** A few concrete instances:
+Borrowing has a price, and three parts of it are visible in this repo. The dependency sets a floor on your toolchain: `coreos/go-oidc/v3` is why `go.mod` says `go 1.25.0`, and why the README lists Go 1.25+ under requirements. Startup costs a network round trip before any user shows up, since `oidc.NewProvider(ctx, base)` fetches the discovery document. Third, you inherit whatever the library decides not to do, which is how the checks in the next section came to exist in the first place.
 
-- **Missing credentials.** `provider.Google` returns an error if
-  `GOOGLE_OAUTH_CLIENT_ID` or `GOOGLE_OAUTH_CLIENT_SECRET` is unset, instead of
-  building a half-configured flow that would attempt an unauthenticated request.
-- **Missing request-binding values.** `oidcverify.CheckNonce` and `CheckIssuer`
-  reject *empty* values outright: an absent `nonce` or `iss` means the protection
-  is simply not there, which is a failure, not a pass.
-- **Insecure token file.** `tokenstore.Load` refuses to read a token file whose
-  permissions are looser than `0600`, rather than reading a world-readable secret
-  and hoping for the best.
-- **Any verification failure stops the flow.** A bad signature, wrong audience,
-  expired token, mismatched state, or stale refresh token each returns an error out
-  of the flow engine — there is no "continue anyway" path.
+### Why the `nonce` check is written here
 
-Fail-closed is the correct default for security code: the failure mode of "the user
-sees an error and retries" is vastly preferable to "the user is silently logged in
-as the wrong person."
+The library has everything it needs to tell you the token is genuine. What it cannot have is the one value that makes the token yours: the `nonce` your client generated, for this login, before the browser left. That value never leaves your process, so no library can compare against it, and `oidc.IDToken` hands you the claim as a field for you to check yourself.
 
----
+Same shape, three more times. The callback `iss` comparison needs to know which Authorization Server you meant to talk to, a fact about your configuration and nobody else's. `state` needs a value you generated before the redirect and stored. And where tokens get written on disk is a question no OAuth library has any business answering.
 
-## 4. Roadmap and honest limitations
+PKCE splits differently, and the split is the clearest illustration of the boundary. `x/oauth2` does the encoding, including the S256 hashing, and it will encode `plain` just as happily. Refusing to offer `plain` is the hand-written part. It amounts to a package that exports exactly one constructor, and it is the whole of what a client can do about a downgrade only the Authorization Server can finally stop. The library provides the mechanism; you own which of its settings your client can be talked into.
 
-This section is deliberately blunt. The project's whole premise is making footguns
-*visible*, so pretending a partial defence is complete would defeat the point.
-Three things are **not** what a first glance might assume:
+### What the split costs
 
-- **The redirect allowlist is not wired into the flow engine yet.**
-  `internal/redirect` implements an exact-match allowlist and it is unit-tested,
-  but `internal/oauth` does **not** call it. Today the demo uses a fixed loopback
-  redirect and enforcement relies on the *provider's* registered-redirect_uri
-  match. Wiring the allowlist into the engine is a known, tracked limitation — the
-  code comment in `flow.go` says so explicitly, and the dashed line in the §2
-  diagram reflects it. Treat the "open redirect" row in the README's defence table
-  with this caveat in mind.
+Hand-written checks are deletable and silent, which is the property that made them footguns in the first place. Remove `oidcverify.CheckNonce` from `Finish` and the demo still runs, the tests that matter go red only because somebody wrote them for exactly that purpose, and no compiler complains. That is the bill for owning a check, and the adversarial tests in chapter 2 are how it gets paid.
 
-- **Token-at-rest is a `0600` file, not an OS keychain.** `internal/tokenstore`
-  does the file-based part carefully — atomic write, explicit `0600`, refusal to
-  read looser perms — but a `0600` file is still a plaintext secret on disk.
-  Production code should use the OS keychain (macOS Keychain, Windows Credential
-  Manager, Linux Secret Service). The keychain backend is **planned**; the current
-  store is a deliberate, documented trade-off for a self-contained, cross-platform
-  demo, and the package's own doc comment says exactly that.
+The split also scatters the answer to "why did this login fail?" across two codebases. A rejection can come from a line in `internal/oidcverify` you can read in ten seconds, or from inside a JWKS cache in a dependency, and the error text is your only clue as to which. Upgrading that dependency can change behaviour nobody in this repo wrote. Set against a hand-rolled JWT verifier that nobody has looked at since it was written, it remains the better trade, and it is still a trade.
 
-- **The live Google integration is a documented manual path, not an automated
-  test.** `internal/provider` genuinely wires up Google, and the README walks you
-  through running against it, but the automated suite **never contacts Google** —
-  that is what keeps the tests hermetic (§3). The real-provider path is exercised by
-  hand. An opt-in integration test gated behind an environment flag is a possible
-  follow-up, not something that runs in CI today.
+Laid out in the order `Finish` actually runs, the boundary looks like this:
 
-None of these undermine what the project *does* demonstrate; they are the honest
-edges of an MVP whose priority was making the core request-binding and verification
-footguns concrete and testable. Knowing exactly where the finished work stops is
-itself part of reading security code well.
+```mermaid
+flowchart TB
+  subgraph here["performed by this repo"]
+    direction TB
+    h1["Start: state.NewRandomString ×2<br/>state and nonce, 32 bytes each"]
+    h2["Start: pkce.New<br/>S256 pair, no plain available"]
+    h3["Finish step 1: callback carries an error?"]
+    h4["Finish step 2: state.ConstantTimeEqual"]
+    h5["Finish step 3: oidcverify.CheckIssuer<br/>callback iss, RFC 9207"]
+    h6["Finish step 5: is an id_token present?"]
+    h7["Finish step 7: oidcverify.CheckNonce"]
+  end
+
+  subgraph lib["delegated to a library"]
+    direction TB
+    l1["x/oauth2 AuthCodeURL<br/>with go-oidc's oidc.Nonce option"]
+    l2["Finish step 4: x/oauth2 Exchange<br/>code + PKCE verifier"]
+    l3["Finish step 6: go-oidc verifier.Verify<br/>JWKS · signature · aud · iss · exp"]
+  end
+
+  h1 --> h2 --> l1
+  l1 --> h3 --> h4 --> h5 --> l2
+  l2 --> h6 --> l3 --> h7
+  h7 --> done["Result.Subject = idt.Subject"]
+```
+
+Six crossings of that boundary in a single login, and the client owns the order they happen in.
 
 ---
 
-## Where you've landed
+## 3. Design decisions, and what they cost
 
-You now have the full map: `cmd/oauthclient` wires the parts; `internal/oauth`
-conducts the flow; each `internal/*` package owns exactly one decision so it can be
-found and tested in isolation; the dangerous cryptography is delegated to
-`coreos/go-oidc` and `x/oauth2` on purpose; the request-binding checks that only a
-client can make are hand-written; the mock provider keeps every test hermetic; the
-whole thing fails closed; and three limitations are labelled honestly rather than
-papered over.
+### The mock provider keeps every test off the network
 
-From here, the [glossary](./glossary.md) is a quick lookup for any term, and
-Chapters [1](./01-concepts.md) and [2](./02-footguns.md) are worth re-reading now
-that you can see where each idea lives in the code.
+`internal/mockidp` exists so the suite never touches a service somebody else operates. Point the tests at `accounts.google.com` instead and you buy four problems: runs that take seconds instead of milliseconds, secrets that have to live in CI, failures on days when a provider you do not control is having a bad one, and a green run that reports Google's uptime alongside your own correctness with no way to tell the two apart.
+
+A stub returning canned strings would have solved none of that convincingly, since the code under test would then be the stub's opinion of `coreos/go-oidc` rather than the library itself. Signing for real is what buys the fidelity. `TestEndToEnd_happyPath` drives a real authorization request and a real code exchange, and the check at the end pulls a key over HTTP from the mock's JWKS. Then `TestAttack_wrongAudienceRejected` uses the provider's exported `SignIDToken` to mint a correctly signed token addressed to `"a-different-client"` and watches the verifier throw it out.
+
+Three limits on that fidelity are worth knowing before you trust a green run here.
+
+The mock checks PKCE by calling `pkce.ChallengeFromVerifier`, the same function the client uses, so the two sides cannot disagree about the derivation. What anchors it to what a real provider would compute is `TestChallengeMatchesRFC7636Vector`, which pins the function to the official vector in Appendix B of RFC 7636 rather than to the client's own behaviour.
+
+Its `/authorize` accepts whatever `redirect_uri` the request carries and redirects there without comparing it against anything. Google rejects a `redirect_uri` that was never registered in its console, and the mock performs no such comparison, which matters for how you read section 4's first item.
+
+And there is no login page anywhere in it. The mock redirects straight back with a code, so the user-facing half of the flow, consent included, is exercised by nobody.
+
+### Fail-closed, in every direction
+
+When something required is missing or looks wrong, the code stops. `provider.Google` errors on an unset environment variable rather than building a flow that would make an unauthenticated request. `oidcverify` treats an absent `nonce` or an absent `iss` as a failure, on the grounds that a protection which did not run is not a protection that passed. `tokenstore.Load` refuses a world-readable token file instead of reading it and hoping. Any verification failure inside `Finish` returns an error, and no branch anywhere continues past one.
+
+The alternative is the behaviour those four lines rule out: a client that logs somebody in while a check it was supposed to run silently did not. Chapter 2 is 4,500 words about that one outcome.
+
+Failing closed sends the bill to integration day. A provider that has not implemented RFC 9207 sends no `iss` on the callback, and this client stops dead in front of an engineer who then has to find out why. The trade is a loud failure in a staging environment against a quiet hole in production that nobody meets until somebody attacks it.
+
+---
+
+## 4. Where the finished work stops
+
+Chapter 0 promised that a defence built but not yet wired into the live flow would be named rather than counted. Three things in this repository read stronger at a glance than they are:
+
+| Reads like | Actually |
+|---|---|
+| the client enforces a `redirect_uri` allowlist | `internal/redirect` is built and unit-tested; no non-test file imports it |
+| tokens are stored safely | one plaintext `0600` file on disk; an OS keychain is planned |
+| the Google integration is covered by tests | the suite never contacts Google; that path is run by hand |
+
+**The redirect allowlist is not connected to anything.** `internal/oauth` does not call it, the package doc at the top of `flow.go` states as much, and the dashed edge in the section 1 diagram is drawn dashed for this reason. The demo uses a fixed loopback `redirect_uri`, and enforcement is left to the Authorization Server's own registered-URI match. Against Google that match is real. Against the bundled mock provider there is nothing to lean on, since `mockidp` redirects to whatever `redirect_uri` arrives, so nothing in a demo run enforces the redirect target at all. Read the "open redirect" row of the README's defence table as a component ready to adopt rather than as a guard currently standing.
+
+**Token-at-rest is a file, and a file is a plaintext secret.** `internal/tokenstore` handles the file-based part carefully, and careful file handling has a ceiling that no amount of care raises. Anything running as your user can read a `0600` file. A backup agent and a crash reporter that attaches the working directory both reach it without needing a privilege escalation.
+
+Production belongs in an OS keychain, macOS Keychain or Windows Credential Manager or Linux Secret Service, and the package's own doc comment names that as the stronger answer. The keychain backend is planned. What ships today is a documented trade for a demo that must run identically on three operating systems with nothing installed.
+
+**Nothing automated has ever talked to Google.** `internal/provider` genuinely wires up the endpoints and the README walks you through running against them, and the suite that goes green on every commit contacts no external provider, the same property section 3 spent a page defending. The real-provider path is exercised by hand or not at all. An opt-in integration test behind an environment flag would close the gap; nobody has written one, and treating a hermetic suite as evidence about a live provider would be a mistake in either direction.
+
+All three are edges of an MVP that spent its effort on making the request-binding and verification footguns concrete and testable. Knowing where a security codebase stops is part of reading one.
+
+Any term in these chapters that went past too quickly has a one-line entry in the glossary, together with the attack it exists to stop.
+
+**→ [Glossary](./glossary.md)**
 
 ---
 
