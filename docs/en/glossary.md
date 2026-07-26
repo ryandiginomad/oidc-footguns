@@ -131,3 +131,9 @@ the flow, and `x/oauth2` attaches one but never compares it.
 **Token rotation**: issuing a new refresh token on every refresh and killing the old one. The
 mock provider here does exactly that, so a client that keeps its original token looks to the
 provider like a thief replaying a stolen one.
+
+---
+
+<!-- nav -->
+**English** · [繁體中文](../zh-Hant/glossary.md)
+prev: [« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —

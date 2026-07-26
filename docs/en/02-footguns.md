@@ -118,7 +118,7 @@ sequenceDiagram
 
 Be clear about what that buys, because the diagram above still works against an S256-only client. Enforcement lives at the Authorization Server, and there are two ways to reach a downgrade. The spec closes one of them for you.
 
-RFC 9700, the OAuth 2.0 security best-current-practice, keeps the two obligations apart. Clients SHOULD use S256, described there as the only method that avoids exposing the verifier. Servers MUST support PKCE, and MUST check the presented verifier against the challenge and method they recorded when they issued the code. That second requirement kills the cheaper attack, in which someone holding your code and your S256 challenge simply claims `plain` at the token endpoint and offers the challenge back as the verifier. It does nothing about the diagram above, where the recorded method really is `plain` because the request was rewritten before it ever arrived.
+RFC 9700, the OAuth 2.0 security best-current-practice, keeps the two obligations apart. Clients SHOULD use S256, described there as the only method that avoids exposing the verifier. Servers MUST support PKCE, and MUST check the presented verifier against the challenge and method they recorded when they issued the code. That second requirement kills the cheaper attack, in which someone holding your code and your S256 challenge sends that challenge back as the `code_verifier`, hoping the server compares the two literally instead of hashing. It does nothing about the diagram above, where the recorded method really is `plain` because the request was rewritten before it ever arrived.
 
 Neither RFC 9700 nor the OAuth 2.1 drafts forbid `plain` outright; the drafts still allow it for clients that cannot compute SHA-256, with the server opting in. So deleting it from your side removes the two things you do control: the branch that hands an attacker the downgrade without him lifting a finger, and the configuration flag somebody flips at three in the morning to make a broken client work again.
 
@@ -224,7 +224,9 @@ Suppose every check so far passes. The flow is clean, the `id_token` verified, a
 
 Every other account on the machine can read that file. So can the backup agent, the log shipper, and the crash reporter that helpfully attaches the working directory.
 
-Saving through `internal/tokenstore` goes the long way round: a temp file in the same directory, an explicit `Chmod(0o600)` in case a umask had opinions, then a rename into place. The result is `0600` even when the target already existed with looser permissions, and a crash leaves you the old file or the new one with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
+Saving through `internal/tokenstore` goes the long way round: a temp file in the same directory, an explicit `Chmod(0o600)` in case a umask had opinions, then a rename into place. The result is `0600` even when the target already existed with looser permissions, and a process that dies mid-save leaves you the old file or the new one, with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
+
+Read that atomicity narrowly. `Save` writes, closes, and renames, and calls `Sync` on neither the file nor its directory. The guarantee therefore covers a process dying. A power cut or a kernel panic is a different failure, and there the rename can land on disk ahead of the bytes it points at.
 
 Its own doc comment names the ceiling on all of this: an OS keychain is the stronger production answer, and a `0600` file is a documented trade for a demo that has to run identically on three operating systems with nothing installed.
 

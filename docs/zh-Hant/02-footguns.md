@@ -118,7 +118,7 @@ sequenceDiagram
 
 這樣買到了什麼，得講清楚，因為上面那張圖拿去打一個只做 S256 的 client，一樣打得穿。強制執行這件事發生在 Authorization Server 那一端，而通往降級的路有兩條。規格替你關掉的是其中一條。
 
-OAuth 2.0 的 security best current practice，也就是 RFC 9700，把兩邊的義務分得很開。Client **SHOULD** 用 S256，那份文件說它是唯一不會暴露 verifier 的方法。Server **MUST** 支援 PKCE，而且 **MUST** 拿收到的 verifier 去對它發 code 當下記下的 challenge 與 method。第二條要求殺掉的是比較便宜的那個攻擊：某人手上有你的 code 和你的 S256 challenge，跑去 token endpoint 宣稱自己用的是 `plain`，再把 challenge 原樣當成 verifier 交回去。上面那張圖它管不到，因為在那條路上，被記下來的 method 真的就是 `plain`，請求在抵達之前就被改寫過了。
+OAuth 2.0 的 security best current practice，也就是 RFC 9700，把兩邊的義務分得很開。Client **SHOULD** 用 S256，那份文件說它是唯一不會暴露 verifier 的方法。Server **MUST** 支援 PKCE，而且 **MUST** 拿收到的 verifier 去對它發 code 當下記下的 challenge 與 method。第二條要求殺掉的是比較便宜的那個攻擊：某人手上有你的 code 和你的 S256 challenge，就把那個 challenge 原樣當成 `code_verifier` 送回去，賭伺服器會直接拿兩個字串比對，而不是先算一次雜湊。上面那張圖它管不到，因為在那條路上，被記下來的 method 真的就是 `plain`，請求在抵達之前就被改寫過了。
 
 RFC 9700 和 OAuth 2.1 的草案都沒有直接禁掉 `plain`；草案裡那些算不動 SHA-256 的 client 仍然可以用，由 server 自己選擇是否開放。所以把它從你這一側刪掉，刪掉的是你真正管得到的兩樣東西：一個不必攻擊者出手就把降級遞給他的分支，還有某人凌晨三點為了讓一個壞掉的 client 重新能動而扳下去的那個設定開關。
 
@@ -224,7 +224,9 @@ verifier 造在呼叫端而不是造在 flow 引擎裡面，是一次刻意的�
 
 這台機器上其他每一個帳號都讀得到那個檔案。備份代理也讀得到，log 收集器也是，還有那個很貼心地把工作目錄一起附上的 crash reporter。
 
-走 `internal/tokenstore` 存檔會繞遠路：先在同一個目錄開一個暫存檔，明確 `Chmod(0o600)`，以防 umask 有它自己的意見，再 rename 換到正式位置。結果永遠是 `0600`，即使目標檔案原本就存在、權限還比較鬆。中途崩潰的話，你拿到的是舊檔案或新檔案，中間沒有寫到一半的狀態。`Load` 往另一個方向查，`perm&0o077 != 0` 的檔案它一律不讀，並且把看到的權限模式回報出來。
+走 `internal/tokenstore` 存檔會繞遠路：先在同一個目錄開一個暫存檔，明確 `Chmod(0o600)`，以防 umask 有它自己的意見，再 rename 換到正式位置。結果永遠是 `0600`，即使目標檔案原本就存在、權限還比較鬆。行程中途死掉的話，你拿到的是舊檔案或新檔案，中間沒有寫到一半的狀態。`Load` 往另一個方向查，`perm&0o077 != 0` 的檔案它一律不讀，並且把看到的權限模式回報出來。
+
+這份原子性要往窄了讀。`Save` 做的是寫入、關檔、rename，對檔案和它的目錄都沒有呼叫 `Sync`。所以它保證的是行程死掉這一種。停電或 kernel panic 是另一回事，那裡 rename 有可能比它指向的那些位元組更早落到磁碟上。
 
 它自己的 doc comment 標出了這一切的天花板：正式環境更強的答案是作業系統的 keychain，而 `0600` 檔案是為了一個要在三種作業系統上、什麼都不必安裝就跑得一模一樣的 demo，所做的一次有記錄在案的取捨。
 

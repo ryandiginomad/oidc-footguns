@@ -82,7 +82,7 @@ PKCE 拿到一個 package 的理由跟它的大小無關。`New()` 回傳的 `Pa
 
 `coreos/go-oidc` 不做的那兩項檢查，就是 `internal/oidcverify` 的全部，三十九行、兩個函式。兩支函式一共回五種錯誤字串，而那些字串就是規格：`nonce missing: cannot confirm replay protection`、`nonce mismatch: possible id_token replay`、`issuer not configured: cannot verify callback iss`、`iss missing from callback: cannot defend against mix-up`，以及 `iss mismatch: possible mix-up attack`。兩邊的比對都走 `state.ConstantTimeEqual`，時間安全這個性質因此只在一個地方被保證，不會每個呼叫點各自重寫一遍。
 
-檔案系統的活全被隔離在 `internal/tokenstore`。`Save` 在目標目錄裡開一個暫存檔，明確 chmod 成 `0600` 以防 umask 有意見，再 rename 就位；即使原本那裡躺著一個權限比較鬆的檔案，結果照樣是 `0600`，而且崩潰之後不會留下一份寫到一半的 token 檔。回程那道拒絕是一行 mode 算術，`if perm := fi.Mode().Perm(); perm&0o077 != 0`，它回的錯誤會把看到的權限模式講出來。
+檔案系統的活全被隔離在 `internal/tokenstore`。`Save` 在目標目錄裡開一個暫存檔，明確 chmod 成 `0600` 以防 umask 有意見，再 rename 就位；即使原本那裡躺著一個權限比較鬆的檔案，結果照樣是 `0600`，而且行程死掉之後不會留下一份寫到一半的 token 檔。它對檔案和目錄都沒有呼叫 `Sync`，所以這個順序撐得住行程崩潰，對停電則什麼都沒說。回程那道拒絕是一行 mode 算術，`if perm := fi.Mode().Perm(); perm&0o077 != 0`，它回的錯誤會把看到的權限模式講出來。
 
 有一個 package 靠一個不存在的欄位防守。`clientcreds.Result` 帶著 `AccessToken`、`TokenType`、`Expiry`，而那個「沒有」擋掉的事故，第 2 章走過一遍了。結構上有意思的是這個保證不花任何 runtime：沒有程式碼在跑，沒有東西可以被設錯，唯一失去它的方式是有人把欄位加回去。所以有一支測試用 reflection 走過整個 struct，只要冒出一個就判失敗。
 
@@ -215,7 +215,7 @@ flowchart TB
 
 在你相信這裡的一次綠燈之前，這份保真度有三個限制該先知道。
 
-mock 檢查 PKCE 的方式是呼叫 `pkce.ChallengeFromVerifier`，跟 client 用的是同一支函式，所以兩邊不可能在推導上意見不合。把它錨到「一台真 provider 會算出什麼」的，是 `TestChallengeMatchesRFC7636Vector`：它把那支函式釘在 RFC 7636 附錄 B 的官方向量上，client 自己的行為在這裡不算基準。
+mock 檢查 PKCE 的方式是呼叫 `pkce.ChallengeFromVerifier`；client 那一側掛上 challenge 走的是 `oauth2.S256ChallengeOption`。兩個不同的呼叫點，底下踩的是 `x/oauth2` 同一段推導，所以兩邊不可能在這件事上意見不合。把它錨到「一台真 provider 會算出什麼」的，是 `TestChallengeMatchesRFC7636Vector`：它把那支函式釘在 RFC 7636 附錄 B 的官方向量上，client 自己的行為在這裡不算基準。
 
 它的 `/authorize` 收到什麼 `redirect_uri` 就往那裡導，不拿它跟任何東西比對。Google 會拒絕一個沒在它主控台註冊過的 `redirect_uri`；這台 mock 完全沒有做這個比對，而這一點會影響你怎麼讀 §4 的第一項。
 
