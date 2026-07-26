@@ -1,5 +1,5 @@
 <!-- nav -->
-**English** · [繁體中文](../zh-Hant/00-overview.md) · [简体中文](../zh-Hans/00-overview.md)
+**English** · [繁體中文](../zh-Hant/00-overview.md)
 prev: — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)
 
 # Chapter 0: Run it first
@@ -130,5 +130,5 @@ wiring and the terms, whenever you want them.
 ---
 
 <!-- nav -->
-**English** · [繁體中文](../zh-Hant/00-overview.md) · [简体中文](../zh-Hans/00-overview.md)
+**English** · [繁體中文](../zh-Hant/00-overview.md)
 prev: — · [index](../README.md) · [next: 01-concepts »](./01-concepts.md)

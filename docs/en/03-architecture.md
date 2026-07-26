@@ -1,5 +1,5 @@
 <!-- nav -->
-**English** · [繁體中文](../zh-Hant/03-architecture.md) · [简体中文](../zh-Hans/03-architecture.md)
+**English** · [繁體中文](../zh-Hant/03-architecture.md)
 prev: [« 02-footguns](./02-footguns.md) · [index](../README.md) · [next: glossary »](./glossary.md)
 
 # Chapter 3: How the code is laid out
@@ -256,5 +256,5 @@ Any term in these chapters that went past too quickly has a one-line entry in th
 ---
 
 <!-- nav -->
-**English** · [繁體中文](../zh-Hant/03-architecture.md) · [简体中文](../zh-Hans/03-architecture.md)
+**English** · [繁體中文](../zh-Hant/03-architecture.md)
 prev: [« 02-footguns](./02-footguns.md) · [index](../README.md) · [next: glossary »](./glossary.md)

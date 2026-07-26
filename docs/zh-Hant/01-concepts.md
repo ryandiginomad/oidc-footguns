@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/01-concepts.md) · **繁體中文** · [简体中文](../zh-Hans/01-concepts.md)
+[English](../en/01-concepts.md) · **繁體中文**
 [« 上一章：00-overview](./00-overview.md) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)
 
 # 第 1 章：OAuth 2.0 與 OIDC，從問題長出來的觀念
@@ -298,5 +298,5 @@ sequenceDiagram
 ---
 
 <!-- nav -->
-[English](../en/01-concepts.md) · **繁體中文** · [简体中文](../zh-Hans/01-concepts.md)
+[English](../en/01-concepts.md) · **繁體中文**
 [« 上一章：00-overview](./00-overview.md) · [index](../README.md) · [下一章：02-footguns »](./02-footguns.md)

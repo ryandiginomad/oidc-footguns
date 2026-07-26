@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/glossary.md) · **繁體中文** · [简体中文](../zh-Hans/glossary.md)
+[English](../en/glossary.md) · **繁體中文**
 [« 上一章：03-architecture](./03-architecture.md) · [index](../README.md) · 下一章：—
 
 # 詞彙表
@@ -73,5 +73,5 @@
 ---
 
 <!-- nav -->
-[English](../en/glossary.md) · **繁體中文** · [简体中文](../zh-Hans/glossary.md)
+[English](../en/glossary.md) · **繁體中文**
 [« 上一章：03-architecture](./03-architecture.md) · [index](../README.md) · 下一章：—

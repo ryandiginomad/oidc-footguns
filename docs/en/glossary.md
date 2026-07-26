@@ -1,5 +1,5 @@
 <!-- nav -->
-**English** · [繁體中文](../zh-Hant/glossary.md) · [简体中文](../zh-Hans/glossary.md)
+**English** · [繁體中文](../zh-Hant/glossary.md)
 prev: [« 03-architecture](./03-architecture.md) · [index](../README.md) · next: —
 
 # Glossary

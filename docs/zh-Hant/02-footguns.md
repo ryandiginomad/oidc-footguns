@@ -1,5 +1,5 @@
 <!-- nav -->
-[English](../en/02-footguns.md) · **繁體中文** · [简体中文](../zh-Hans/02-footguns.md)
+[English](../en/02-footguns.md) · **繁體中文**
 [« 上一章：01-concepts](./01-concepts.md) · [index](../README.md) · [下一章：03-architecture »](./03-architecture.md)
 
 # 第 2 章：各種 footgun，以及它們是怎麼被防住的
@@ -307,5 +307,5 @@ saved.AccessToken = res.AccessToken // 其他什麼都沒存
 ---
 
 <!-- nav -->
-[English](../en/02-footguns.md) · **繁體中文** · [简体中文](../zh-Hans/02-footguns.md)
+[English](../en/02-footguns.md) · **繁體中文**
 [« 上一章：01-concepts](./01-concepts.md) · [index](../README.md) · [下一章：03-architecture »](./03-architecture.md)
