@@ -226,11 +226,13 @@ verifier 造在呼叫端而不是造在 flow 引擎裡面，是一次刻意的�
 
 走 `internal/tokenstore` 存檔會繞遠路：先在同一個目錄開一個暫存檔，明確 `Chmod(0o600)`，以防 umask 有它自己的意見，再 rename 換到正式位置。結果永遠是 `0600`，即使目標檔案原本就存在、權限還比較鬆。行程中途死掉的話，你拿到的是舊檔案或新檔案，中間沒有寫到一半的狀態。`Load` 往另一個方向查，`perm&0o077 != 0` 的檔案它一律不讀，並且把看到的權限模式回報出來。
 
-這份原子性要往窄了讀。`Save` 做的是寫入、關檔、rename，對檔案和它的目錄都沒有呼叫 `Sync`。所以它保證的是行程死掉這一種。停電或 kernel panic 是另一回事，那裡 rename 有可能比它指向的那些位元組更早落到磁碟上。
+rename 買到的是原子性，而原子性不等於持久性。rename 有機會先落到磁碟，它指向的那些位元組卻還躺在 page cache 裡，於是停電之後你手上是一個目錄項，指著一個內容從來沒落地的檔案。拿回來的不是寫到一半的 token 檔，而是一個空的，而且權限檢查會很樂意把它讀進來。
+
+要補起這個縫，得 flush 兩次而不是一次。`Save` 在 rename 之前對暫存檔呼叫 `Sync`，讓那些位元組變成持久的；接著打開所在的目錄，對它也呼叫一次 `Sync`，讓公開這些位元組的那個 rename 也變成持久的。漏掉的往往是第二次。寫一個檔案這件事，沒有任何地方會提示你還得把裝著它的資料夾也 flush 一遍。Windows 更是連目錄 handle 都 flush 不了，那次呼叫因此從設計上就是盡力而為，而 `TestSave_succeedsWhenDirectorySyncIsImpossible` 把底線釘住：一個行程連開都開不了的目錄，不可以讓存檔失敗。
 
 它自己的 doc comment 標出了這一切的天花板：正式環境更強的答案是作業系統的 keychain，而 `0600` 檔案是為了一個要在三種作業系統上、什麼都不必安裝就跑得一模一樣的 demo，所做的一次有記錄在案的取捨。
 
-`TestSave_overwritesPreexistingLoosePermsTo0600`（`internal/tokenstore/tokenstore_test.go:52`）先擺一個 `0644` 的檔案在那裡，讓 `Save` 寫過去，再量出 `0600`，於是你知道 rename 這條路徑會修好一個已經外洩的檔案，而非承接它的權限。反過來，一個好好的檔案被 chmod 成 `0644`，`Load` 就會回錯誤而不是讀它（`TestLoad_refusesInsecurePerms`，同一個檔案，第 37 行）。
+`TestSave_overwritesPreexistingLoosePermsTo0600`（`internal/tokenstore/tokenstore_test.go:53`）先擺一個 `0644` 的檔案在那裡，讓 `Save` 寫過去，再量出 `0600`，於是你知道 rename 這條路徑會修好一個已經外洩的檔案，而非承接它的權限。反過來，一個好好的檔案被 chmod 成 `0644`，`Load` 就會回錯誤而不是讀它（`TestLoad_refusesInsecurePerms`，同一個檔案，第 38 行）。
 
 ---
 

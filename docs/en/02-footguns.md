@@ -226,11 +226,13 @@ Every other account on the machine can read that file. So can the backup agent, 
 
 Saving through `internal/tokenstore` goes the long way round: a temp file in the same directory, an explicit `Chmod(0o600)` in case a umask had opinions, then a rename into place. The result is `0600` even when the target already existed with looser permissions, and a process that dies mid-save leaves you the old file or the new one, with no half-written state in between. `Load` runs the check in the other direction and refuses to read anything where `perm&0o077 != 0`, reporting the mode it found.
 
-Read that atomicity narrowly. `Save` writes, closes, and renames, and calls `Sync` on neither the file nor its directory. The guarantee therefore covers a process dying. A power cut or a kernel panic is a different failure, and there the rename can land on disk ahead of the bytes it points at.
+The rename buys atomicity, and atomicity is not durability. A rename can reach the disk while the bytes it points at are still sitting in the page cache, so a power cut leaves you a directory entry for a file whose contents never landed. What you get back is not a half-written token file but an empty one, which the permission check will happily read.
+
+Closing that gap takes two flushes rather than one. `Save` calls `Sync` on the temp file before the rename, which makes the bytes durable, then opens the containing directory and calls `Sync` there as well, which makes the rename that published them durable. The second flush is the one that gets left out, because nothing about writing a file suggests you also have to flush the folder you put it in. Windows cannot flush a directory handle at all, so that call is best-effort by construction, and `TestSave_succeedsWhenDirectorySyncIsImpossible` pins it: a directory the process cannot even open must not fail the save.
 
 Its own doc comment names the ceiling on all of this: an OS keychain is the stronger production answer, and a `0600` file is a documented trade for a demo that has to run identically on three operating systems with nothing installed.
 
-A file that already existed at `0644` comes back out of `Save` at `0600`, which is how you know the rename path repairs an exposed file and does not inherit its mode (`TestSave_overwritesPreexistingLoosePermsTo0600`, `internal/tokenstore/tokenstore_test.go:52`). A good file chmodded to `0644` makes `Load` error instead of reading it (`TestLoad_refusesInsecurePerms`, same file, line 37).
+A file that already existed at `0644` comes back out of `Save` at `0600`, which is how you know the rename path repairs an exposed file and does not inherit its mode (`TestSave_overwritesPreexistingLoosePermsTo0600`, `internal/tokenstore/tokenstore_test.go:53`). A good file chmodded to `0644` makes `Load` error instead of reading it (`TestLoad_refusesInsecurePerms`, same file, line 38).
 
 ---
 

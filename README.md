@@ -53,7 +53,7 @@ The client is plug-in-ready for a live provider. To run it against Google:
 | PKCE downgrade | S256 only; no `plain` offered | `internal/pkce` |
 | Mix-up attack | callback `iss` checked (RFC 9207) | `internal/oidcverify` |
 | id_token forgery | signature / `aud` / `iss` / `exp` via `coreos/go-oidc` JWKS | `internal/oauth → coreos/go-oidc` |
-| Token at rest | atomic 0600 write, refuses insecure perms | `internal/tokenstore` |
+| Token at rest | atomic, fsynced 0600 write, refuses insecure perms | `internal/tokenstore` |
 | Open redirect | exact-match `redirect_uri` allowlist (see limitations) | `internal/redirect` |
 | M2M token mistaken for a user login | Client Credentials grant returns NO id_token by design | `internal/clientcreds` |
 | Stale refresh token reuse | rotation: adopt the new refresh token, reject the old | `internal/oauth` (`Refresh`) + `internal/mockidp` |
@@ -73,7 +73,7 @@ go test ./...
 ## Known limitations / roadmap
 
 - The `internal/redirect` exact-match allowlist is implemented and unit-tested but **not yet wired into the flow engine** — wiring it in is planned.
-- Token-at-rest uses an atomic 0600 file. Production should use an OS keychain — planned.
+- Token-at-rest uses an atomic 0600 file, fsynced on both the file and its directory. Production should use an OS keychain — planned.
 - A live Google integration is wired (`internal/provider`) and documented above, but is exercised manually; an opt-in integration test gated behind an env flag is a possible follow-up.
 
 ## Requirements
