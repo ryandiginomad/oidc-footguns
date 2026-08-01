@@ -4,15 +4,15 @@
 
 # 第 0 章：先把它跑起來
 
-OAuth 很難用讀的學會。訊息在四個角色之間來回傳，其中有一半躲在你根本看不到的瀏覽器重導向裡，而真正會出事的那些錯誤，一行錯誤訊息都不會給你。所以先別讀，在自己的機器上看一次：
+OAuth 用讀的很難學會。訊息要在四個角色之間傳遞，其中一半藏在瀏覽器的 redirect 裡，你完全看不到；而真正要命的那些錯誤，又不會產生任何錯誤訊息。所以先不急著讀說明，直接在自己的機器上跑一次完整的流程：
 
 ```bash
 go run ./cmd/oauthclient
 ```
 
-前置作業就這些，沒了。不用開帳號，不用去哪個雲端主控台申請 client ID，不用把 redirect URI 登記給誰，也沒有設定要調。身分提供者就裝在這個 repo 裡（`internal/mockidp`），跟 client 跑在同一個行程。它每次啟動都生一把新的 RSA 金鑰來簽 token，也照真 provider 的做法把 JWKS 公開出來，所以你接下來看到的驗證，是拿真簽章做的真驗證。
+前置作業到此為止。不需要註冊帳號，不需要到雲端主控台申請 client ID，不需要向任何人登記 redirect URI，也沒有任何設定要調。identity provider 直接放在這個 repo 裡（`internal/mockidp`），跟 client 跑在同一個 process。它啟動時會產生一個新的 RSA key 來簽 token，也像真正的 provider 一樣公開 JWKS，所以待會你看到的驗證，是對真實簽章做的真實驗證。
 
-那幾秒鐘裡，這個指令做了這些事。它先把 provider 起起來，在一個隨機的 loopback port 上開好 callback 監聽，把 flow 需要的值都生出來，然後把你的瀏覽器送去 provider 的 `/authorize`。provider 收到就直接導回來，所以你唯一會看到的那個分頁，內容是叫你把它關掉。接著 client 拿 authorization code 去換 token，驗證換回來的 `id_token`，再把結果寫進磁碟。每一步都邊跑邊印，祕密只留頭四碼跟末四碼：
+這個指令在那幾秒內做的事情如下。它先啟動 provider，在一個隨機的 loopback port 上開好 callback listener，產生 flow 需要的各個值，然後把你的瀏覽器導向 provider 的 `/authorize`。provider 會立刻 redirect 回來，所以你唯一看到的瀏覽器分頁，只是一個提示你可以關掉它的頁面。接著 client 拿 authorization code 換 token，驗證回傳的 `id_token`，再把結果寫進磁碟。每一步執行時都會即時印出來，敏感的值只顯示前四碼和後四碼：
 
 ```text
 → mock OIDC provider at http://127.0.0.1:53178
@@ -23,39 +23,39 @@ go run ./cmd/oauthclient
 → tokens saved 0600 to demo.tokens.json
 ```
 
-六行。這就是一趟完整的 Authorization Code flow 加 PKCE，從頭到尾對著一台真的（雖然是 mock 的）authorization server 跑完。最後那一行做的事比它印出來的多。`demo.tokens.json` 是用 `0600` 權限原子性寫進去的，而寫它的那個 package 拒絕**讀取**任何權限比這更鬆的 token 檔。跑一次 demo，不會在你的工作目錄留下一份全世界都讀得到的祕密，也不會默默相信它在那裡撿到的一份。
+這六行輸出，就是一趟完整的 Authorization Code flow 加上 PKCE，從頭到尾對著一台真實運作（只是 mock）的 authorization server 跑完。其中最後一行做的事比表面上多。`demo.tokens.json` 是以 `0600` 權限原子性寫入的，而且負責寫入的 package 會拒絕讀取任何權限比 `0600` 更寬鬆的 token 檔。所以跑一次 demo，不會在你的工作目錄留下一份任何人都能讀的 secret，也不會不加檢查就信任目錄裡既有的 token 檔。
 
-這跟安全還不是同一件事。`0600` 的檔案終究是躺在磁碟上的明文祕密，`internal/tokenstore` 自己的 doc comment 就寫了：正式環境該放進作業系統的 keychain，而那目前還在 roadmap 上。這個 repo 裡凡是防禦已經寫好、但還沒接進實際 flow 的，這份文件都會直說，不拿來充數。
+不過這不等於安全。`0600` 的檔案仍然是一份放在磁碟上的明文 secret，`internal/tokenstore` 自己的 doc comment 也直接這樣寫：正式環境應該改用作業系統的 keychain，而這件事目前還在 roadmap 上，尚未完成。這個 repo 裡凡是防禦機制已經做出來、但還沒接進實際 flow 的，文件都會明講，不會把它算成已有的保護。
 
-如果你按過上千次「使用 Google 登入」，卻從來沒動手做過那顆按鈕的另一端，這份指南就是寫給你的。用 OAuth 自己的詞彙講，你剛剛跑起來的東西叫 **client**，也叫 relying party：想讓使用者登入、或代表使用者行事的那個應用程式。它不是瀏覽器，也不是身分提供者。這裡沒有任何東西是要給你當套件 import 的。它就是一份完整、預設即正確的 Go client，小到可以一行一行讀完，而這份文件存在的理由，是講清楚每一行為什麼在那裡。
+如果你按過幾千次「使用 Google 登入」，但從來沒做過那顆按鈕背後的另一端，這份指南就是為你寫的。用 OAuth 自己的術語來說，你剛剛跑的程式是 **client**，也稱為 relying party：想讓使用者登入、或代表使用者操作的那個應用程式。它不是瀏覽器，也不是 identity provider。這個 repo 沒有任何部分是設計來讓你當套件 import 的。它是一份完整、預設就正確（correct-by-default）的 Go client，小到可以逐行讀完，而這份文件存在的目的，就是解釋每一行為什麼在那裡。
 
-跑一次只會讓你看到協定長什麼形狀，不會告訴你哪幾行是承重的。挑一行來看。
+需要解釋的原因是：跑一次 demo 只能讓你看到協定的流程長什麼樣子，看不出哪些程式碼少了會出事。拿其中一行當例子。
 
-`internal/oauth` 裡某個地方，client 在重導向之前生了一個隨機的 `state`，等 callback 回來時再拿它跟收到的值比對。把那個比對刪掉。重跑一次 demo。它照樣會動。瀏覽器打開，code 收到，session 開好，紅字一個都沒有。
+在 `internal/oauth` 裡，client 會在 redirect 之前產生一個隨機的 `state`，等 callback 回來時，再拿它跟 callback 帶回來的值比對。假設你把這個比對刪掉，重跑一次 demo：它仍然正常運作。瀏覽器照樣打開，code 照樣送達，session 照樣建立，沒有任何紅字。
 
-現在看攻擊者怎麼用這件事。他拿自己的帳號，對你的 app 發起一次貨真價實的登入，一路走到手上握著一張有效的 authorization code，然後停住，不去兌換。他改成讓你的瀏覽器去打你的 callback 網址，並且帶著他那張 code。你隨手逛到的任何一頁裡塞一個 `<img>` 標籤，就足夠辦到。
+攻擊者可以這樣利用這個缺口。他先用自己的帳號，對你的應用程式發起一次真正的登入，走到手上握有一張有效的 authorization code 為止，然後停下來，不去兌換。接著他想辦法讓你的瀏覽器帶著他那張 code 去請求你的 callback URL；在你造訪的任何網頁裡放一個 `<img>` 標籤，就足以做到這件事。
 
-你的 client 看到一個格式完好的 callback，把 code 換掉，發給你一個綁著他帳號的 session。你現在的身分是他。從這一刻起，你存進去的每一組卡號、每一個檔案、每一則私人筆記，都落在一個他登得進去、可以慢慢翻的地方。登入是成功的。難就難在這裡。
+你的 client 收到一個格式完全正確的 callback，拿 code 去兌換，然後給你一個綁在攻擊者帳號上的 session。你等於用他的身分登入了。從這一刻起，你儲存的每一組卡號、每一個檔案、每一則私人筆記，都會存進一個他隨時可以登入查看的帳號。整個登入流程是成功的，沒有任何環節報錯，所以這種攻擊特別難被發現。
 
-擋住他的，就是你剛剛刪掉的那個比對。那 256 bit 的亂數是為你這個瀏覽器的這趟 flow 生的，而且從來沒離開過它，他猜不到；所以他偽造的 callback 帶著錯的 `state` 進來，`Flow.Finish` 在還沒碰到那張 code 之前，就用 `state mismatch: possible CSRF` 把它擋掉。這個比對跑的是常數時間，他也沒辦法一個 byte 一個 byte 慢慢試出來。
+擋下這個攻擊的，就是被你刪掉的那個比對。那個 `state` 是 256 bit 的隨機值，只為你這個瀏覽器的這趟 flow 產生，而且從未離開過這趟 flow，攻擊者猜不到；因此他偽造的 callback 帶的是錯誤的 `state`，`Flow.Finish` 會在處理那張 code 之前，就以 `state mismatch: possible CSRF` 拒絕整個請求。這個比對用的是常數時間比較，攻擊者也無法逐 byte 試探出正確的值。
 
-第三拍，讓上面那句話站得住的那一拍。`internal/oauth/attack_test.go` 裡一條 happy path 都沒有，正常路徑由另一支端到端測試負責。這個檔案存在的目的就是攻擊。它發出一次真正的 authorization request，把回來的 `state` 覆寫成 `"tampered-state"`，然後斷言兌換會失敗。同一個檔案、同一個形狀，還有 mix-up 的 issuer、偽造的簽章、重放的 `nonce`、錯的 audience、錯的 PKCE verifier，一次一種，每一種都斷言被拒絕。
+第三個部分，是讓上面這個說法有憑有據的測試。`internal/oauth/attack_test.go` 裡完全沒有 happy path，正常流程由另一支端到端測試負責；這個檔案的用途就是發動攻擊。它會發出一次真正的 authorization request，把回傳的 `state` 改寫成 `"tampered-state"`，然後斷言兌換必須失敗。同一個檔案用同樣的寫法，還測了 mix-up 的 issuer、偽造的簽章、重放的 `nonce`、錯誤的 audience、錯誤的 PKCE verifier，一次測一種，每一種都斷言會被拒絕。
 
-三拍是這樣：你八成會寫出來的那一版、打得穿它的那個攻擊，還有一支拿同一個攻擊去打出貨版程式碼、並要求它拒絕的測試。
+整套流程分成三個步驟：先看一個你很可能自己也會寫出來的版本，再看一個打得穿它的攻擊，最後用測試把同一個攻擊打在實際出貨的程式碼上，並要求它必須拒絕。
 
 ```mermaid
 flowchart LR
-  A["天真版<br/>（省略檢查）"] -->|"攻擊者輸入"| B["攻擊成功<br/>（只展示，不出貨）"]
-  C["修好的版本<br/>（本 repo 的程式碼）"] -->|"同樣的攻擊者輸入"| D["attack_test.go 斷言：<br/>REJECTED"]
+  A["naive 版<br/>（省略檢查）"] -->|"攻擊者輸入"| B["攻擊成功<br/>（只示範，不出貨）"]
+  C["修正版<br/>（本 repo 的程式碼）"] -->|"同樣的攻擊者輸入"| D["attack_test.go 斷言：<br/>REJECTED"]
 ```
 
-少掉那個 `state` 檢查所留下的洞，在這個 repo 裡有個名字。**footgun** 指的是協定客客氣氣把槍遞到你手上的那些地方：程式碼讀起來很合理，編得過，跑起來不出錯，你想得到要寫的測試它全部通過，然後它就是不安全。OAuth 和 OIDC 這種地方多到不尋常，因為規格把太多檢查留給呼叫端自己做，而漏掉一個，在有人真的動手之前不會讓你付出任何代價。第 2 章會走過九個，每一個都配上天真版程式碼、修法，以及測試。
+像「少了 `state` 檢查」這種洞，在這個 repo 裡有一個統一的名字。**footgun** 指的是協定把犯錯的機會直接交到你手上的那些地方：程式碼讀起來合理、編譯得過、執行不報錯、你想得到的測試全部通過，但它依然不安全。OAuth 和 OIDC 的 footgun 特別多，因為規格把大量檢查留給呼叫端自行實作，而少做一個檢查，在真的有人攻擊之前，不會付出任何可見的代價。第 2 章會逐一走過九個 footgun，每一個都附上 naive 版程式碼、修正方式和對應的測試。
 
-demo 還有第二個模式。`go run ./cmd/oauthclient -mode m2m` 對著同一台 mock provider 跑 Client Credentials grant，這回的身分設成一個握有 secret 的 confidential client。瀏覽器不會開。也不會有 `id_token` 回來，因為那整場交換裡從頭到尾沒有使用者出現，回傳的 type 上根本沒有欄位讓你讀出一個 subject。這裡不給你身分為什麼是防禦而不是缺漏，第 2 章會講。
+demo 還有第二種模式。`go run ./cmd/oauthclient -mode m2m` 會對同一台 mock provider 執行 Client Credentials grant，這次的設定是一個持有 secret 的 confidential client。過程中不會開瀏覽器，也不會拿到 `id_token`，因為這種交換從頭到尾沒有使用者參與，回傳的結果型別上也沒有任何欄位可以讀出 subject。在這裡不回傳身分，為什麼是一種防禦而不是功能缺漏，第 2 章會說明。
 
-上面這些都預設那套詞彙已經是你的了。`state`、PKCE、`nonce`、`id_token` 這些字，如果你只是眼熟，從來沒有被迫替其中任何一個辯護過，那就往前一章開始讀。第 1 章把每個零件從它當初要修的那個麻煩裡長出來，開場是一張完全真實、正確簽發、簽章也對的 access token，而它完全沒告訴你持有它的人是誰。第 3 章和詞彙表排在這兩章後面，接線細節和名詞解釋，你想查的時候再去。
+前面這些內容，都假設你已經掌握這套詞彙。如果 `state`、PKCE、`nonce`、`id_token` 這些詞你只是看過，從來沒有實際處理過它們各自要防的問題，那就往前一章開始讀。第 1 章會從每個機制當初要解決的麻煩講起，把它們一個一個建立起來；開場的例子是一張完全真實、正確簽發、簽章無誤的 access token，而它對「持有者是誰」這個問題完全給不出答案。第 3 章和詞彙表排在這兩章後面，分別處理實際接線和名詞定義，需要的時候再查就好。
 
-**→ [第 1 章：OAuth 2.0 與 OIDC，從問題長出來的觀念](./01-concepts.md)**
+**→ [第 1 章：OAuth 2.0 與 OIDC，從問題開始建起](./01-concepts.md)**
 
 ---
 
